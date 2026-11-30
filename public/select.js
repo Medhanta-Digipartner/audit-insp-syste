@@ -131,3 +131,23 @@ export function askQuestionFor(x) {
   const subj = x.other ? subjectOf(x.text) : x.item.title ? subjectOf(x.item.title) : subjectOf(x.item.text);
   return `What do the regulations require about: ${subj}?`;
 }
+
+// One date style in every Medhanta product (round 1, 30 Nov 2026): "30 Nov 2026, 22:30 IST" (day, month, year, 24 h,
+// plant time) and a calendar date as "30 Nov 2026". Shared by the screens and the PDF.
+const PLANT_TZ = 'Asia/Kolkata';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** An instant in plant time: "30 Nov 2026, 22:30 IST"; empty for none. */
+export function plantTime(t) {
+  if (!t) return '';
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) return String(t);
+  const s = d.toLocaleString('en-GB', { timeZone: PLANT_TZ, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return `${s.replace(/\bSept\b/, 'Sep')} IST`;
+}
+/** A calendar date ("2026-11-30") as "30 Nov 2026"; anything else unchanged. */
+export function plantDay(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || '');
+  return m && MONTHS[Number(m[2]) - 1] ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : (ymd || '');
+}
+/** Today in the plant (IST) as "2026-11-30", for a date field. */
+export const plantToday = (now = new Date()) => now.toLocaleDateString('en-CA', { timeZone: PLANT_TZ });

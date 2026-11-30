@@ -1,5 +1,5 @@
 // Medhanta CLEAR: browser app (no framework). All data text goes in via textContent (never innerHTML).
-import { MARKETS, AREA_NAMES, AUDIENCE_LABELS, ANSWERS, GRADES, POS, NEG, answersFor, selectItems, selectPoints, selectOthers, otherKey, auditLines, lineStats, modeOf, findItems, askQuestionFor } from './select.js';
+import { MARKETS, AREA_NAMES, AUDIENCE_LABELS, ANSWERS, GRADES, POS, NEG, answersFor, selectItems, selectPoints, selectOthers, otherKey, auditLines, lineStats, modeOf, findItems, askQuestionFor, plantTime, plantDay, plantToday } from './select.js';
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
@@ -27,7 +27,7 @@ async function call(method, url, body) {
   if (!r.ok) throw new Error(j?.error || 'Error ' + r.status);
   return j;
 }
-const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '');
+const fmtDate = (s) => plantTime(s);
 // Rights (server checks every action; the page only hides what the person cannot do). Standalone: all rights.
 const can = (code) => !!ME?.permissions?.includes(code);
 const PLATFORM = () => ME?.mode === 'platform';
@@ -127,7 +127,7 @@ async function viewHome() {
     const done = a.yes + a.no + a.na; const w = (x) => a.total ? (100 * x / a.total) + '%' : '0';
     al.append(h('div', { class: 'li' },
       h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', h('span', { class: 'badge' }, a.status)),
-        h('div', { class: 'small muted' }, [a.site, a.auditor, a.audit_date].filter(Boolean).join(' · '), a.site || a.auditor || a.audit_date ? ' · ' : '', 'template: ', a.template_name),
+        h('div', { class: 'small muted' }, [a.site, a.auditor, plantDay(a.audit_date)].filter(Boolean).join(' · '), a.site || a.auditor || a.audit_date ? ' · ' : '', 'template: ', a.template_name),
         h('div', { class: 'row small' }, h('div', { class: 'bar' }, h('i', { class: 'y', style: 'width:' + w(a.yes) }), h('i', { class: 'n', style: 'width:' + w(a.no) }), h('i', { class: 'na', style: 'width:' + w(a.na) })),
           `${done}/${a.total} answered · ${a.mode === 'points' ? 'Not compliant' : 'No'}: ${a.no}`)),
       h('div', { class: 'row' }, h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Open'),
@@ -158,9 +158,9 @@ function findBox() {
   return h('div', { class: 'panel find' }, h('label', { class: 'f' }, h('b', {}, 'Find a clause'), inp), out);
 }
 async function startAudit(t) {
-  const name = prompt('Audit name', `${t.name} – ${new Date().toISOString().slice(0, 10)}`);
+  const name = prompt('Audit name', `${t.name} – ${plantDay(plantToday())}`);
   if (name == null) return;
-  const r = await call('POST', '/api/audits', { template_id: t.id, name, audit_date: new Date().toISOString().slice(0, 10), auditor: PLATFORM() ? undefined : ME.name });
+  const r = await call('POST', '/api/audits', { template_id: t.id, name, audit_date: plantToday(), auditor: PLATFORM() ? undefined : ME.name });
   location.hash = '#/audit/' + r.id;
 }
 async function copyTemplate(t) {
@@ -477,7 +477,7 @@ async function viewAudit(id) {
   function queueSave() {
     status.textContent = 'Saving…'; dirty = true; clearTimeout(timer);
     timer = setTimeout(() => { saving = saving.then(async () => {
-      try { const r = await call('PUT', '/api/audits/' + id, fields()); syncSaved(r); status.textContent = 'Saved ✓ ' + new Date().toLocaleTimeString(); dirty = false; }
+      try { const r = await call('PUT', '/api/audits/' + id, fields()); syncSaved(r); status.textContent = 'Saved ✓ ' + plantTime(new Date()); dirty = false; }
       catch (e) { status.textContent = 'Not saved: ' + e.message; }
     }); }, 700);
   }
@@ -631,13 +631,13 @@ async function viewPrint(id) {
     h('div', { class: 'row noprint', style: 'margin-bottom:10px' }, h('a', { class: 'btn pri', href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('button', { class: 'btn', onclick: () => window.print() }, 'Print'), h('a', { class: 'btn', href: '#/audit/' + id }, 'Back to audit')),
     h('h1', {}, a.name),
     h('p', {}, [a.site && 'Site: ' + a.site, a.auditor && 'Auditor: ' + a.auditor, a.header?.auditees?.length && 'Auditees: ' + a.header.auditees.map((x) => x.name).join(', '),
-      a.header?.rooms?.length && 'Rooms / areas: ' + a.header.rooms.map(refLabel).join(', '), a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status + (a.withdrawn_reason ? ' (' + a.withdrawn_reason + ')' : '')].filter(Boolean).join(' · ')),
+      a.header?.rooms?.length && 'Rooms / areas: ' + a.header.rooms.map(refLabel).join(', '), a.audit_date && 'Date: ' + plantDay(a.audit_date), 'Status: ' + a.status + (a.withdrawn_reason ? ' (' + a.withdrawn_reason + ')' : '')].filter(Boolean).join(' · ')),
     mode === 'points' && isBeta() ? h('p', { class: 'small' }, h('b', {}, 'Audit points: ' + BETA)) : null,
     h('p', { class: 'small' }, 'Template: ', a.template_name, ' · Markets: ', cfg.markets.map((m) => MARKETS[m].label).join(', '), ' · Plant types: ', ['general GMP', ...cfg.plants].join(', ')),
     h('p', {}, h('b', {}, `${s.total} ${mode === 'points' ? 'lines (audit points + other requirements)' : 'check points'}: ${mode === 'points' ? 'Compliant/Yes' : 'Yes'} ${s.yes} · ${mode === 'points' ? 'Not compliant/No' : 'No'} ${s.no} · N/A ${s.na} · not answered ${s.total - s.yes - s.no - s.na}`)),
     tb,
     rem.length ? [h('h2', {}, 'Removed from the template'), h('table', {}, h('tr', {}, h('th', {}, 'Removed'), h('th', {}, 'Reason')), rem.map(([k, why]) => h('tr', {}, h('td', {}, remName(k)), h('td', {}, why))))] : null,
-    h('p', { class: 'small muted' }, `Printed ${new Date().toLocaleString()} · Medhanta CLEAR · library ${a.data_version}. Not affiliated with or endorsed by CDSCO, the European Commission, US FDA, WHO or PIC/S.`)));
+    h('p', { class: 'small muted' }, `Printed ${plantTime(new Date())} · Medhanta CLEAR · library ${a.data_version}. Not affiliated with or endorsed by CDSCO, the European Commission, US FDA, WHO or PIC/S.`)));
 }
 
 // ---------- definitions ----------

@@ -11,7 +11,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import ExcelJS from 'exceljs';
-import { MARKETS, AREA_NAMES, ANSWERS, GRADES, modeOf, auditLines, lineStats, answersFor, otherKey } from '../public/select.js';
+import { MARKETS, AREA_NAMES, ANSWERS, GRADES, modeOf, auditLines, lineStats, answersFor, otherKey, plantDay } from '../public/select.js';
 import { checkPw } from './store-sqlite.js';
 import { CODES, asPermissions, newVerifier, challengeOf } from './signon.js';
 import { ConnectionOff, KINDS, isUuid } from './core-links.js';
@@ -451,7 +451,7 @@ export function createApp(deps) {
     const s0 = wb.addWorksheet('Summary');
     s0.columns = [{ width: 28 }, { width: 70 }];
     const info = [[PRODUCT, ''], ['Audit', a.name], ['Site', a.site || ''], ['Auditor', a.auditor || ''],
-      ['Auditees', names(hd.auditees)], ['Rooms / areas', (hd.rooms || []).map((r) => (r.code ? r.code + ' ' : '') + r.name).join(', ')], ['Audit date', a.audit_date || ''],
+      ['Auditees', names(hd.auditees)], ['Rooms / areas', (hd.rooms || []).map((r) => (r.code ? r.code + ' ' : '') + r.name).join(', ')], ['Audit date', plantDay(a.audit_date)],
       ['Template', a.template_name], ['Status', a.status], ['Markets', cfg.markets.map((x) => MARKETS[x].label).join(', ')],
       ['Plant types', ['all (general GMP)', ...cfg.plants].join(', ')], ['Audiences', cfg.audiences.join(', ')],
       ['Checklist style', mode === 'points' ? 'Audit points' + (DATA.points_status === 'beta' ? ' (' + BETA + ')' : '') : 'Regulation clauses'],

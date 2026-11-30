@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import PdfPrinter from 'pdfmake';
-import { MARKETS, AREA_NAMES, ANSWERS, POS, NEG, modeOf, auditLines, lineStats } from '../public/select.js';
+import { MARKETS, AREA_NAMES, ANSWERS, POS, NEG, modeOf, auditLines, lineStats, plantTime, plantDay } from '../public/select.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const font = (f) => path.join(ROOT, 'fonts', f);
@@ -50,8 +50,8 @@ export function auditPdf(DATA, a, { printedBy = '', product = 'Medhanta Audit Ch
   const remName = (k) => ITEM.get(k)?.ref || (DATA.points || []).find((p) => 'P:' + p.id === k)?.question
     || (k.startsWith('O:') ? 'Other requirement: ' + (ITEM.get(k.slice(2).split('#')[0])?.ref || '') : k);
   const info = [a.site && 'Site: ' + a.site, a.auditor && 'Auditor: ' + a.auditor, hd.auditees?.length && 'Auditees: ' + hd.auditees.map((x) => x.name).join(', '),
-    hd.rooms?.length && 'Rooms / areas: ' + hd.rooms.map(refLabel).join(', '), a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ');
-  const printed = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+    hd.rooms?.length && 'Rooms / areas: ' + hd.rooms.map(refLabel).join(', '), a.audit_date && 'Date: ' + plantDay(a.audit_date), 'Status: ' + a.status].filter(Boolean).join(' · ');
+  const printed = plantTime(new Date());
   const def = {
     pageSize: 'A4', pageMargins: [32, 40, 32, 44],
     info: { title: a.name, creator: product, producer: product },
