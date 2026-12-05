@@ -73,9 +73,10 @@ async function route() {
 function drawNav(view) {
   if (!ME) { $nav.replaceChildren(); return; }
   const a = (href, label, v) => h('a', { href, class: view === v ? 'on' : '' }, label);
-  $nav.replaceChildren(a('#/', 'Templates & audits', ''), a('#/definitions', 'Definitions', 'definitions'), PLATFORM() ? null : a('#/ask', 'Ask', 'ask'),
+  // replaceChildren() turns null into the text "null": leave out the Ask link on the platform instead
+  $nav.replaceChildren(...[a('#/', 'Templates & audits', ''), a('#/definitions', 'Definitions', 'definitions'), PLATFORM() ? null : a('#/ask', 'Ask', 'ask'),
     a('#/account', ME.name, 'account'),
-    h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out'));
+    h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out')].filter(Boolean));
 }
 let skipNext = false;
 window.addEventListener('hashchange', () => { if (skipNext) { skipNext = false; return; } if (!leaveGuard()) return; route(); });
