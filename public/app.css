@@ -6,6 +6,8 @@ button, input, select, textarea { font: inherit; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--brand-grey); font-weight: 600; font-size: 18px; }
 .brand img { height: 34px; width: auto; }
 .grad { height: 4px; background: var(--brand-gradient); }
+/* A simulated plant only (MEDHANTA_SIMULATED=1): on every screen, the sign-in screen too. */
+.sim-banner { background: #7a4a12; color: #fff; text-align: center; font-weight: 600; letter-spacing: 0.02em; padding: 4px 16px; font-size: 0.9rem; }
 nav { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; align-items: center; }
 nav a, nav button { padding: 6px 10px; border-radius: 8px; text-decoration: none; color: var(--brand-grey); background: none; border: 0; cursor: pointer; }
 nav a.on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
@@ -99,6 +101,7 @@ details.area > summary .c { font-weight: 400; color: var(--muted); font-size: 14
   .rep tr { page-break-inside: avoid; }
 }
 @media (max-width: 600px) {
+  .sim-banner { font-size: 0.72rem; padding: 3px 10px; }
   .brand span { display: none; }
   .ans button { padding: 6px 12px; }
 }

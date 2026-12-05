@@ -1,5 +1,6 @@
 // Medhanta CLEAR: browser app (no framework). All data text goes in via textContent (never innerHTML).
 import { MARKETS, AREA_NAMES, AUDIENCE_LABELS, ANSWERS, GRADES, POS, NEG, answersFor, selectItems, selectPoints, selectOthers, otherKey, auditLines, lineStats, modeOf, findItems, askQuestionFor } from './select.js';
+import { setServerTime, serverNow } from './clock.js';
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
@@ -33,6 +34,13 @@ const can = (code) => !!ME?.permissions?.includes(code);
 const PLATFORM = () => ME?.mode === 'platform';
 
 // ---------- boot / router ----------
+// /api/health (no session needed) is read once: the installation, the server's clock and whether this is a simulated
+// plant, which every screen then says (the sign-in screen too).
+const HEALTH = fetch('/api/health').then((r) => r.json()).catch(() => ({}));
+HEALTH.then((hl) => {
+  setServerTime(hl.serverTime);
+  if (hl.simulated) document.body.prepend(h('div', { class: 'sim-banner', role: 'note' }, 'Simulated demo data · fictional plant'));
+});
 async function loadData() {
   if (DATA) return;
   $app.replaceChildren(h('p', { class: 'muted pad' }, 'Loading the checklist library…'));
@@ -84,7 +92,7 @@ function keepNext(x) { if (!okNext(x)) return; nextHash = x; try { sessionStorag
 function takeNext() { let x = nextHash; nextHash = null; try { x = x || sessionStorage.getItem('mac_next'); sessionStorage.removeItem('mac_next'); } catch { /* ignore */ } return okNext(x) ? x : '#/'; }
 function viewLogin() {
   // Platform: sign-on through Medhanta core (/login starts the OIDC flow). /api/health tells which installation this is.
-  fetch('/api/health').then((r) => r.json()).then((hl) => {
+  HEALTH.then((hl) => {
     if (hl.mode !== 'platform') return;
     $app.replaceChildren(h('div', { class: 'panel login' }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'), h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
       h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri', href: '/login' }, 'Sign in')));
@@ -158,9 +166,11 @@ function findBox() {
   return h('div', { class: 'panel find' }, h('label', { class: 'f' }, h('b', {}, 'Find a clause'), inp), out);
 }
 async function startAudit(t) {
-  const name = prompt('Audit name', `${t.name} – ${new Date().toISOString().slice(0, 10)}`);
+  // Today on the server's clock (a simulated plant runs on fictional dates).
+  const today = serverNow().toISOString().slice(0, 10);
+  const name = prompt('Audit name', `${t.name} – ${today}`);
   if (name == null) return;
-  const r = await call('POST', '/api/audits', { template_id: t.id, name, audit_date: new Date().toISOString().slice(0, 10), auditor: PLATFORM() ? undefined : ME.name });
+  const r = await call('POST', '/api/audits', { template_id: t.id, name, audit_date: today, auditor: PLATFORM() ? undefined : ME.name });
   location.hash = '#/audit/' + r.id;
 }
 async function copyTemplate(t) {
@@ -477,7 +487,7 @@ async function viewAudit(id) {
   function queueSave() {
     status.textContent = 'Saving…'; dirty = true; clearTimeout(timer);
     timer = setTimeout(() => { saving = saving.then(async () => {
-      try { const r = await call('PUT', '/api/audits/' + id, fields()); syncSaved(r); status.textContent = 'Saved ✓ ' + new Date().toLocaleTimeString(); dirty = false; }
+      try { const r = await call('PUT', '/api/audits/' + id, fields()); syncSaved(r); status.textContent = 'Saved ✓ ' + serverNow().toLocaleTimeString(); dirty = false; }
       catch (e) { status.textContent = 'Not saved: ' + e.message; }
     }); }, 700);
   }
@@ -637,7 +647,7 @@ async function viewPrint(id) {
     h('p', {}, h('b', {}, `${s.total} ${mode === 'points' ? 'lines (audit points + other requirements)' : 'check points'}: ${mode === 'points' ? 'Compliant/Yes' : 'Yes'} ${s.yes} · ${mode === 'points' ? 'Not compliant/No' : 'No'} ${s.no} · N/A ${s.na} · not answered ${s.total - s.yes - s.no - s.na}`)),
     tb,
     rem.length ? [h('h2', {}, 'Removed from the template'), h('table', {}, h('tr', {}, h('th', {}, 'Removed'), h('th', {}, 'Reason')), rem.map(([k, why]) => h('tr', {}, h('td', {}, remName(k)), h('td', {}, why))))] : null,
-    h('p', { class: 'small muted' }, `Printed ${new Date().toLocaleString()} · Medhanta CLEAR · library ${a.data_version}. Not affiliated with or endorsed by CDSCO, the European Commission, US FDA, WHO or PIC/S.`)));
+    h('p', { class: 'small muted' }, `Printed ${serverNow().toLocaleString()} · Medhanta CLEAR · library ${a.data_version}. Not affiliated with or endorsed by CDSCO, the European Commission, US FDA, WHO or PIC/S.`)));
 }
 
 // ---------- definitions ----------

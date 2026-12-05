@@ -58,7 +58,7 @@ function cookies(req) {
 
 /**
  * deps: { store, mode: 'standalone'|'platform', signOn (platform), links (coreLinks or null), siteName, cookieSecure,
- *         dataFile, askFlag, askCmd, askLog, idleMinutes, checkMinutes }
+ *         dataFile, askFlag, askCmd, askLog, idleMinutes, checkMinutes, simulated }
  */
 export function createApp(deps) {
   const { store, signOn = null } = deps;
@@ -214,7 +214,8 @@ export function createApp(deps) {
   async function api(req, res, url) {
     const p = url.pathname; const m = req.method;
     if (p === '/api/health' && m === 'GET') {
-      try { await store.health(); return send(res, 200, { status: 'ok', version: VERSION, mode: deps.mode, db: 'ok' }); }
+      // serverTime: the screens count "today" from it (a simulated plant's clock runs on fictional dates).
+      try { await store.health(); return send(res, 200, { status: 'ok', version: VERSION, mode: deps.mode, db: 'ok', serverTime: new Date().toISOString(), ...(deps.simulated ? { simulated: true } : {}) }); }
       catch { return send(res, 503, { status: 'error', version: VERSION, db: 'unreachable' }); }
     }
     if (m !== 'GET' && req.headers['x-requested-with'] !== 'mac') throw new HttpErr(403, 'Bad request origin');

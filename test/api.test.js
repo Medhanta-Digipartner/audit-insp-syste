@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-'));
@@ -31,6 +32,18 @@ test('no login -> 401; bad password -> 401; no CSRF header -> 403', async () => 
   assert.equal((await fetch(base + '/api/templates')).status, 401);
   assert.equal((await fetch(base + '/api/login', { method: 'POST', headers: { 'X-Requested-With': 'mac' }, body: '{"email":"a@x.test","password":"nope"}' })).status, 401);
   assert.equal((await fetch(base + '/api/login', { method: 'POST', body: '{}' })).status, 403);
+});
+
+test('health: serverTime always; simulated only on a simulated plant (MEDHANTA_SIMULATED=1)', async () => {
+  const h = await (await fetch(base + '/api/health')).json();
+  assert.equal(h.status, 'ok'); assert.equal(h.simulated, undefined); assert.ok(!Number.isNaN(Date.parse(h.serverTime)));
+  const { createApp } = await import('../src/app.js');
+  const sim = http.createServer(createApp({ ...deps, simulated: true }).handler);
+  await new Promise((r) => sim.listen(0, '127.0.0.1', r));
+  try {
+    const s = await (await fetch(`http://127.0.0.1:${sim.address().port}/api/health`)).json();
+    assert.equal(s.simulated, true); assert.ok(!Number.isNaN(Date.parse(s.serverTime)));
+  } finally { sim.close(); }
 });
 
 test('data file: no internal texts, counts match merged', async () => {

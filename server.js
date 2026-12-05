@@ -5,6 +5,7 @@
 //    each optional (unset = link off = typed values). SITE_NAME: the site's name shown in audits. Ask is off.
 //  - standalone (no AUDIT_DATABASE_URL): SQLite at AUDIT_DB (default db/audit.sqlite) + local logins (adduser.js),
 //    127.0.0.1:8790. Ask only while the file ask-enabled exists.
+// MEDHANTA_SIMULATED=1 (either installation): a simulated plant whose clock runs on fictional dates; every screen says so.
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,7 @@ export async function start() {
     deps = { mode: 'standalone', store: sqliteStore(dbFile), askFlag: env.WEB_ASK_FLAG || path.join(DIR, 'ask-enabled'), askCmd: env.WEB_ASK_CMD,
       askLog: path.join(path.dirname(dbFile), 'ask-log.jsonl'), host: nz(env.HOST) || '127.0.0.1', port: Number(env.PORT || 8790) };
   }
-  const app = createApp({ ...deps, dataFile: env.WEB_DATA });
+  const app = createApp({ ...deps, dataFile: env.WEB_DATA, simulated: env.MEDHANTA_SIMULATED === '1' });
   const server = http.createServer(app.handler);
   const prune = deps.mode === 'platform' ? setInterval(() => deps.store.pruneSessions(15).catch(() => {}), 10 * 60e3) : null;
   prune?.unref();
