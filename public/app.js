@@ -5,6 +5,9 @@ import { setServerTime, serverNow } from './clock.js';
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
 let DATA = null, ME = null, BYID = null, licNoted = false; // licNoted: WHO/PIC/S licence note shown once per list
+// P-12: an API call answered 401 while signed in: the sign-in screen says the session ended; signing in comes back to
+// the same page (keepNext, this tab only). Nothing signs in again without a click.
+let ended = false;
 
 // ---------- tiny DOM helper ----------
 const add = (e, ...kids) => { for (const k of kids.flat(9)) if (k != null && k !== false) e.append(k); return e; };
@@ -24,7 +27,7 @@ function h(tag, attrs = {}, ...kids) {
 async function call(method, url, body) {
   const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'mac' }, body: body ? JSON.stringify(body) : undefined });
   const j = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
-  if (r.status === 401 && url !== '/api/login') { ME = null; keepNext(location.hash); location.hash = '#/login'; throw new Error('Please log in'); }
+  if (r.status === 401 && url !== '/api/login') { if (ME) ended = true; ME = null; keepNext(location.hash); location.hash = '#/login'; throw new Error('Please log in'); }
   if (!r.ok) throw new Error(j?.error || 'Error ' + r.status);
   return j;
 }
@@ -44,7 +47,7 @@ HEALTH.then((hl) => {
 async function loadData() {
   if (DATA) return;
   $app.replaceChildren(h('p', { class: 'muted pad' }, 'Loading the checklist library…'));
-  DATA = await (await fetch('/data/items.json')).json();
+  DATA = await call('GET', '/data/items.json');
   BYID = new Map(DATA.items.map((x) => [x.id, x]));
 }
 async function route() {
@@ -52,6 +55,7 @@ async function route() {
   const [, view, id] = hash.match(/^#\/([a-z]*)\/?([^/?]*)/) || [];
   if (view !== 'login' && !ME) {
     try { ME = await call('GET', '/api/me'); } catch { return; }
+    ended = false;
     // back from Medhanta sign-in (platform): open the page that was asked for before
     if (!view) { const nx = takeNext(); if (nx !== '#/') { location.hash = nx; return; } }
   }
@@ -91,12 +95,13 @@ const okNext = (x) => typeof x === 'string' && /^#\/[A-Za-z0-9._~%\/-]*$/.test(x
 let nextHash = null;
 function keepNext(x) { if (!okNext(x)) return; nextHash = x; try { sessionStorage.setItem('mac_next', x); } catch { /* storage off: in-memory only */ } }
 function takeNext() { let x = nextHash; nextHash = null; try { x = x || sessionStorage.getItem('mac_next'); sessionStorage.removeItem('mac_next'); } catch { /* ignore */ } return okNext(x) ? x : '#/'; }
+const endedLine = () => ended && h('p', { role: 'alert' }, 'Your session has ended. Sign in again.');
 function viewLogin() {
   // Platform: sign-on through Medhanta core (/login starts the OIDC flow). /api/health tells which installation this is.
   HEALTH.then((hl) => {
     if (hl.mode !== 'platform') return;
     $app.replaceChildren(h('div', { class: 'panel login' }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'), h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
-      h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri', href: '/login' }, 'Sign in')));
+      endedLine(), h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri', href: '/login' }, 'Sign in')));
   }).catch(() => {});
   const em = h('input', { type: 'email', autocomplete: 'username', required: true });
   const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
@@ -106,7 +111,7 @@ function viewLogin() {
     try { await call('POST', '/api/login', { email: em.value, password: pw.value }); ME = null; location.hash = takeNext(); route(); }
     catch (x) { err.textContent = x.message; }
   } }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'), h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
-  h('label', { class: 'f' }, 'E-mail', em), h('br'), h('label', { class: 'f' }, 'Password', pw), err, h('br'),
+  endedLine(), h('label', { class: 'f' }, 'E-mail', em), h('br'), h('label', { class: 'f' }, 'Password', pw), err, h('br'),
   h('button', { class: 'btn pri', type: 'submit' }, 'Log in'));
   $app.replaceChildren(f); em.focus();
 }
