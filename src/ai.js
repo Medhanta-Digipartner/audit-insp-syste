@@ -11,8 +11,9 @@
 // Spend caps (US$, total recorded in the ai_usage table of this installation): AI_RISK_CAP_USD (30), AI_SOP_CAP_USD (20),
 // AI_ASK_CAP_USD (10), AI_FIX_CAP_USD (10). AI_AUTO_RUN_CAP_USD (30): per Audit Assistant run (round 3).
 // SOP pool: the QMS documents in force (qms report.document_text_v1 through QMS_DATABASE_URL, the manifest's read); with
-// no QMS link (or no document in force with text) the configured pool AI_SOP_POOL (name the bridge knows, e.g. "demo")
-// labelled AI_SOP_POOL_LABEL. Neither: the SOP finder says so.
+// no QMS link, or no document in force with USABLE text (round 2b: not only a "Whole document" stub, at least 400
+// characters), the configured pool AI_SOP_POOL (name the bridge knows, e.g. "demo") labelled AI_SOP_POOL_LABEL
+// (default "Sample SOPs"); the QMS pool is labelled "Plant SOPs (QMS)". Neither: the SOP finder says so.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -30,7 +31,7 @@ export function aiConfig(env) {
     autoRunCap: num(env.AI_AUTO_RUN_CAP_USD, 30),
     // a new call is refused when recorded spend + the calls running now x this estimate would pass the cap
     est: { risk: 0.7, sop: 0.6, ask: 0.1, fix: 0.6 },
-    sopPool: env.AI_SOP_POOL || '', sopPoolLabel: env.AI_SOP_POOL_LABEL || 'Demo SOPs (fictional company)',
+    sopPool: env.AI_SOP_POOL || '', sopPoolLabel: env.AI_SOP_POOL_LABEL || 'Sample SOPs',
     poolTtlMs: 10 * 60e3, // the QMS documents are read again after this long
   };
 }

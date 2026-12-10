@@ -114,9 +114,10 @@ function sopResult(r, use) {
   const card = (g) => h('div', { class: 'card sopcard' }, h('div', { class: 'small' }, h('b', {}, g.sop), g.title ? ' ' + g.title : '', g.section ? h('span', { class: 'muted' }, ' · section ' + g.section) : ''),
     g.says ? h('blockquote', { class: 'small' }, g.says) : '');
   const sug = SOP_SUGGEST[r.verdict];
+  const searched = r.pool_label || r.label; // which SOP library was searched: "Plant SOPs (QMS)" or the sample pool
   return h('div', { class: 'aibox sopres' }, aiNote(),
-    h('div', { class: 'aisec' }, h('h4', {}, SOP_HEAD[r.verdict] || String(r.verdict || '')), r.summary ? h('p', { class: 'small' }, r.summary) : '',
-      r.label ? h('div', { class: 'small muted' }, 'Searched: ' + r.label) : ''),
+    searched ? h('div', { class: 'small' }, h('span', { class: 'badge info' }, 'Searched: ' + searched)) : '',
+    h('div', { class: 'aisec' }, h('h4', {}, SOP_HEAD[r.verdict] || String(r.verdict || '')), r.summary ? h('p', { class: 'small' }, r.summary) : ''),
     r.verdict !== 'MISSING' && r.governing?.length ? h('div', { class: 'aisec' }, h('h4', {}, 'Governing SOP sections'), r.governing.map(card)) : '',
     r.verdict === 'GAP' && r.missing?.length ? h('div', { class: 'aisec' }, h('h4', {}, 'What the SOP lacks'),
       h('ul', { class: 'small' }, r.missing.map((m) => h('li', {}, h('b', {}, m.sop), m.title ? ' ' + m.title : '', ': ', m.lacks)))) : '',

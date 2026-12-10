@@ -109,7 +109,7 @@ test('spend cap: a feature stops when its recorded spend would pass the cap (set
 test('Pull corresponding SOPs: the QMS documents in force are the pool (sent once per change), trail without text, status never set', async () => {
   on(); AI.poolTtlMs = 0;
   await P.qmsSu`delete from doc_section`;
-  for (const [n, pos, no, t, txt, st] of [['QA-001', 1, '1', 'Purpose', 'Line clearance before packing.', 'effective'], ['QA-001', 2, '5.2', 'Line clearance', 'Clear the line; a second person checks.', 'effective'],
+  for (const [n, pos, no, t, txt, st] of [['QA-001', 1, '1', 'Purpose', 'Line clearance before packing.', 'effective'], ['QA-001', 2, '5.2', 'Line clearance', 'Clear the line; a second person checks. ' + 'The supervisor records each step. '.repeat(14), 'effective'],
     ['QA-002', 1, '0', 'Whole document', 'Short.', 'effective'], ['QA-009', 1, '1', 'Draft', 'Never read: a draft.', 'draft']])
     await P.qmsSu`insert into doc_section (number, revision, title, status, effective_date, section_no, section_title, section_text, section_position) values (${n}, '02', ${'SOP ' + n}, ${st}, '2026-11-01', ${no}, ${t}, ${txt}, ${pos})`;
   assert.equal((await C.m1('GET', '/api/me')).j.sop, true);
@@ -120,12 +120,12 @@ test('Pull corresponding SOPs: the QMS documents in force are the pool (sent onc
   let r = await sop(C.m1, { key: k2 }); assert.equal(r.j.status, 'running', JSON.stringify(r.j));
   assert.equal((await C.m2('GET', '/api/sop/' + r.j.job)).status, 404, 'own jobs only');
   let res = await wait(C.m1, 'sop', r.j.job);
-  assert.equal(res.status, 'answered'); assert.equal(res.verdict, 'GAP'); assert.equal(res.label, 'Pune plant SOPs in force (QMS)'); assert.equal(res.meta, undefined);
+  assert.equal(res.status, 'answered'); assert.equal(res.verdict, 'GAP'); assert.equal(res.pool_label, 'Plant SOPs (QMS)'); assert.equal(res.label, 'Plant SOPs (QMS)'); assert.equal(res.meta, undefined);
   let got = JSON.parse(fs.readFileSync(path.join(tmp, 'sop-in.json'), 'utf8'));
   assert.equal(got.req.question, qs[1].point.question); assert.equal(got.req.observation, obs); assert.ok(got.req.clauses[0].text); assert.equal(got.req.pool, undefined, 'the pool is not passed to the engine');
-  assert.equal(got.pool, path.join(tmp, 'state', 'qms-pool')); assert.equal(got.label, 'Pune plant SOPs in force (QMS)');
+  assert.equal(got.pool, path.join(tmp, 'state', 'qms-pool')); assert.equal(got.label, 'Plant SOPs (QMS)');
   const rows = JSON.parse(fs.readFileSync(path.join(got.pool, 'rows.json'), 'utf8'));
-  assert.deepEqual([...new Set(rows.map((x) => x.number))], ['QA-001', 'QA-002'], 'documents in force only (no draft)');
+  assert.deepEqual([...new Set(rows.map((x) => x.number))], ['QA-001'], 'documents in force with usable text only (no draft, no "Whole document" stub)');
   assert.equal(fs.readFileSync(path.join(tmp, 'builds'), 'utf8'), '1');
   // the same documents: no new build (the bridge keeps the pool by its hash; the rows are not sent again)
   res = await wait(C.m1, 'sop', (await sop(C.m1, { key: k2, observation: obs + ' MISSING' })).j.job);
@@ -139,15 +139,23 @@ test('Pull corresponding SOPs: the QMS documents in force are the pool (sent onc
   await sleep(200);
   assert.deepEqual((await C.ap('GET', '/api/audits/' + aid)).j.answers[k2], before, 'the status is never set by the server');
   const tr = (await C.ap('GET', `/api/audits/${aid}/trail`)).j.filter((t) => t.action.startsWith('SOP check'));
-  assert.deepEqual(tr.map((t) => t.action), ['SOP check: GAP (Pune plant SOPs in force (QMS))', 'SOP check: MISSING (Pune plant SOPs in force (QMS))', 'SOP check: GAP (Pune plant SOPs in force (QMS))']);
+  assert.deepEqual(tr.map((t) => t.action), ['SOP check: GAP (Plant SOPs (QMS))', 'SOP check: MISSING (Plant SOPs (QMS))', 'SOP check: GAP (Plant SOPs (QMS))']);
   assert.ok(tr.every((t) => t.line_key === k2)); assert.ok(!JSON.stringify(tr).includes('fridge'), 'no observation in the trail');
   assert.equal((await db`select count(*)::int as n from ai_usage where feature = 'sop' and audit_id = ${aid}`)[0].n, 3);
-  // no document in force with text in QMS: the configured pool, else a clear message
-  await P.qmsSu`delete from doc_section`;
+  // round 2b: QMS gives rows, but no SOP with usable text (only a "Whole document" stub and a draft): the configured pool
+  // (AI_SOP_POOL), else a clear message; the result says which pool was searched
+  await P.qmsSu`delete from doc_section where number = 'QA-001'`;
+  assert.ok((await P.qmsSu`select count(*)::int as n from report.document_text_v1`)[0].n > 0, 'the view still returns rows');
   assert.match((await sop(C.m1, { key: k2 })).j.message, /no SOPs to search/i);
-  Object.assign(AI, { sopPool: 'demo', sopPoolLabel: 'Demo SOPs (fictional company)' });
+  const { aiConfig } = await import('../../src/ai.js');
+  Object.assign(AI, { sopPool: 'demo', sopPoolLabel: aiConfig({ AI_SOP_POOL: 'demo' }).sopPoolLabel });
   res = await wait(C.m1, 'sop', (await sop(C.m1, { key: k2 })).j.job);
-  assert.equal(res.label, 'Demo SOPs (fictional company)'); got = JSON.parse(fs.readFileSync(path.join(tmp, 'sop-in.json'), 'utf8')); assert.equal(got.pool, '', 'the engine\'s own demo pool');
+  assert.equal(res.pool_label, 'Sample SOPs'); got = JSON.parse(fs.readFileSync(path.join(tmp, 'sop-in.json'), 'utf8'));
+  assert.equal(got.pool, '', 'the engine\'s own demo pool'); assert.equal(got.label, 'Sample SOPs');
+  assert.equal((await C.ap('GET', `/api/audits/${aid}/trail`)).j.filter((t) => t.action.startsWith('SOP check')).at(-1).action, 'SOP check: GAP (Sample SOPs)');
+  // no rows at all: the same fall-back
+  await P.qmsSu`delete from doc_section`;
+  assert.equal((await wait(C.m1, 'sop', (await sop(C.m1, { key: k2 })).j.job)).pool_label, 'Sample SOPs');
   // the QMS link cut: "connection off", not a silent fall-back
   await P.qmsSu`insert into doc_section (number, revision, title, section_no, section_title, section_text, section_position) values ('QA-001', '03', 'SOP', '1', 'A', 'Text one.', 1)`;
   await P.qmsSu`select platform.set_link('audit_app', array['document_text_v1'], false, 'CC-A4', 'test: link cut')`;

@@ -556,13 +556,22 @@ export function createApp(deps) {
   const sopPayload = (pt, question, obs) => ({ question, observation: obs, verify: pt?.verify || '', evidence: pt?.evidence || [],
     clauses: (pt?.clauses || []).map((c) => ITEM.get(c.item)).filter(Boolean).map((it) => ({ ref: it.ref, text: it.text })) });
   let poolCache = null; // { at, pool, rows }
+  // Only QMS documents with usable text make the plant pool (the same rule as sopdemo/plantpool/build.py: not just one
+  // "0 Whole document" section, and at least 400 characters). None usable -> the configured pool (lead 10 Dec, round 2b).
+  const SOP_MIN_CHARS = 400;
+  function usableSops(rows) {
+    const by = new Map(); for (const r of rows) { const d = by.get(r.number) || []; d.push(r); by.set(r.number, d); }
+    const ok = new Set([...by].filter(([, secs]) => !(secs.length === 1 && String(secs[0].section_no) === '0')
+      && secs.reduce((n, s) => n + (s.section_text || '').length, 0) >= SOP_MIN_CHARS).map(([n]) => n));
+    return rows.filter((r) => ok.has(r.number));
+  }
   async function sopPool() {
     if (poolCache && poolCache.at > Date.now() - AI.poolTtlMs) return poolCache;
     let rows = [];
-    if (links?.linked('qms')) rows = await links.documents(); // ConnectionOff -> 503 "Connection to QMS is off"
+    if (links?.linked('qms')) rows = usableSops(await links.documents()); // ConnectionOff -> 503 "Connection to QMS is off"
     if (rows.length) {
       const hash = crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
-      poolCache = { at: Date.now(), pool: { kind: 'qms', hash, label: `${SITE ? SITE + ' ' : ''}SOPs in force (QMS)` }, rows };
+      poolCache = { at: Date.now(), pool: { kind: 'qms', hash, label: 'Plant SOPs (QMS)' }, rows };
     } else if (AI.sopPool) poolCache = { at: Date.now(), pool: { kind: 'named', name: AI.sopPool, label: AI.sopPoolLabel }, rows: null };
     else poolCache = { at: Date.now(), pool: null, rows: null };
     return poolCache;
@@ -578,7 +587,9 @@ export function createApp(deps) {
     const pc = await sopPool();
     if (!pc.pool) return { status: 'unavailable', message: 'There are no SOPs to search: QMS has no documents in force with text, and no other SOP library is set. Ask your administrator.' };
     await aiGate('sop', u);
-    return aiStart('sop', u, at, () => sopFind(sopPayload(pt, question, obs), pc), (r) => r, onDone);
+    // which pool was searched: shown on the result ("Plant SOPs (QMS)" / "Sample SOPs") and written in the trail
+    const shape = (r) => (r?.status === 'answered' ? { ...r, pool_label: pc.pool.label } : r);
+    return aiStart('sop', u, at, () => sopFind(sopPayload(pt, question, obs), pc), shape, onDone);
   }
 
   // One internal-audit route. ctx: { db (sql or the transaction holding the audit row lock), m, sub, subId, tail, a, u, b, url }.
@@ -702,7 +713,7 @@ export function createApp(deps) {
       if (obs.length < 20) throw new HttpErr(400, 'Write the observation first (at least one sentence): the SOP finder needs it.');
       // the server never sets the status; the trail gets "SOP check: <verdict> (<label>)" with no text
       return sopJobFor(u, l.point, l.point.question, obs, { audit: a.id, key: l.key }, async (r) => {
-        if (r.status === 'answered') await trail(sql, u, a.id, l.key, `SOP check: ${str(r.verdict, 20) || '?'} (${str(r.label, 80) || 'SOP library'})`, '', '', {});
+        if (r.status === 'answered') await trail(sql, u, a.id, l.key, `SOP check: ${str(r.verdict, 20) || '?'} (${str(r.pool_label || r.label, 80) || 'SOP library'})`, '', '', {});
       });
     }
     if (sub === '/risk') { // a risk + fix suggestion for one not-met line, by whoever may answer it
