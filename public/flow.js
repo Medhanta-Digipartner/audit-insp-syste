@@ -8,7 +8,7 @@
 import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLES, RISK_LEVELS, RISK_NOTE, riskOverall, auditLines, lineStats, flowStats, assigneeOf, flowCan, assignGaps, gapText,
   stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
-  byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic } from './app.js';
+  byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine } from './app.js';
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
 const SHORT = { 'Partially compliant': 'Partially', 'Conditionally compliant': 'Conditionally', 'Not compliant': 'Not compliant', Compliant: 'Compliant', 'N/A': 'N/A' };
@@ -537,7 +537,7 @@ export async function viewFlowAudit(a) {
   const editable = qa() && open();
   const fName = h('input', { type: 'text', value: a.name });
   const siteOpts = [...new Set([...(T.sites || []), ...(a.site ? [a.site] : [])])];
-  const fSite = siteOpts.length ? h('select', {}, h('option', { value: '' }, '—'), siteOpts.map((x) => h('option', { value: x, selected: x === a.site }, x))) : h('input', { type: 'text', value: a.site || '', placeholder: 'Site / plant' });
+  const fSite = siteOpts.length ? siteSelect(siteOpts, a.site, '—') : h('input', { type: 'text', value: a.site || '', placeholder: 'Site / plant' });
   const leads = people.filter((p) => (p.role === 'lead' || p.role === 'qa') && pickable(p, flow.lead));
   const fLead = h('select', {}, h('option', { value: '' }, flow.lead ? '—' : a.auditor ? a.auditor + ' (typed)' : '—'), leads.map((p) => h('option', { value: p.id, selected: p.id === flow.lead }, p.name + (p.role === 'lead' ? '' : ' (HoD)'))));
   const fDate = h('input', { type: 'date', value: a.audit_date || '' });
@@ -638,7 +638,7 @@ export async function viewClosing(id) {
   if (c.hod_view) { // HoD, audit open (owner 10 Dec): readiness only; the final approver closes; the results show after closing
     add($app().replaceChildren() || $app(), h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')),
       h('h1', {}, 'Closing readiness: ', a.name), gapBox(c.gaps),
-      h('p', { class: 'small' }, [a.site && 'Site: ' + a.site, a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
+      h('p', { class: 'small' }, [siteLine(a.site), a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
       h('div', { class: 'panel' }, h('h3', {}, 'Readiness'),
         h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified). The final approver can approve and close the audit.' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). The final approver can close the audit when every point is decided.`),
         c.approver === false ? h('p', { class: 'err' }, 'No final approver: ask your Medhanta administrator to give someone the right "Final approver" (audit.audit.close).') : null,
@@ -662,7 +662,7 @@ export async function viewClosing(id) {
   add($app().replaceChildren() || $app(), h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit'), h('button', { class: 'btn sm', onclick: () => window.print() }, 'Print')),
     h('h1', {}, 'Closing summary: ', a.name),
     gapBox(c.gaps),
-    h('p', { class: 'small' }, [a.site && 'Site: ' + a.site, a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
+    h('p', { class: 'small' }, [siteLine(a.site), a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
     h('div', { class: 'panel' }, h('h3', {}, `Result: ${c.total} points`), chartBars(c.counts, c.total), h('div', { class: 'small muted' }, `Decided (re-verified): ${c.decided} of ${c.total}`)),
     approve,
     h('h2', {}, `Points not compliant (${c.not_met.length})`), c.not_met.length ? items : h('p', { class: 'small muted' }, 'Every answered point is Compliant or N/A.'));

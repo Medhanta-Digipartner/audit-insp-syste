@@ -229,6 +229,13 @@ function findBox() {
   return h('div', { class: 'panel find' }, h('label', { class: 'f' }, h('b', {}, 'Find a clause'), inp), out);
 }
 export const qa = () => ME?.role === 'qa';
+// One site (the usual case): it is pre-selected with no empty choice, and every header shows it.
+export function siteSelect(list, cur, blank) {
+  const opts = [...new Set(list.filter(Boolean))];
+  if (opts.length === 1) return h('select', {}, h('option', { value: opts[0], selected: true }, opts[0]));
+  return h('select', {}, h('option', { value: '' }, opts.length ? blank : 'No sites yet (Team page)'), opts.map((x) => h('option', { value: x, selected: x === cur }, x)));
+}
+export const siteLine = (site) => { const x = site || ME?.company; return x ? 'Site: ' + x : ''; };
 // MED-11: an audit is never deleted; the HoD withdraws an open one with a reason and it is kept (status withdrawn)
 export async function withdraw(a) {
   const reason = prompt(`Withdraw audit "${a.name}"? It is kept, marked withdrawn, with its audit trail. Reason:`);
@@ -245,7 +252,7 @@ async function startAudit(t, row) {
   // owner 9 Dec (slide 3): the HoD picks the plant and the lead auditor from lists
   const leads = T.people.filter((p) => p.role === 'lead');
   const lead = h('select', {}, h('option', { value: '' }, leads.length ? 'Choose the lead auditor…' : 'No lead auditor yet (Team page)'), leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
-  const site = h('select', {}, h('option', { value: '' }, T.sites?.length ? 'Choose the site / plant…' : 'No sites yet (Team page)'), [...new Set([...(T.sites || []), ...(t.site ? [t.site] : [])])].map((x) => h('option', { value: x, selected: x === t.site || T.sites?.length === 1 }, x)));
+  const site = siteSelect([...(T.sites || []), ...(t.site ? [t.site] : [])], t.site, 'Choose the site / plant…');
   const flowBits = h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', site), h('label', { class: 'f' }, 'Lead auditor', lead));
   flow.addEventListener('change', () => { flowBits.style.display = flow.checked ? '' : 'none'; });
   const err = h('span', { class: 'err small' });
@@ -398,8 +405,7 @@ async function viewTemplate(id) {
   const isNew = !id || id === 'new'; const isLead = ME.role === 'lead'; const status = t.status || 'final';
   let edit = isNew;
   const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
-  const siteSel = h('select', {}, h('option', { value: '' }, T.sites?.length ? '—' : 'No sites yet (Team page)'),
-    [...new Set([...(T.sites || []), ...(t.site ? [t.site] : [])])].map((x) => h('option', { value: x, selected: x === t.site || T.sites?.length === 1 }, x)));
+  const siteSel = siteSelect([...(T.sites || []), ...(t.site ? [t.site] : [])], t.site, '—');
   const leads = T.people.filter((p) => p.role === 'lead');
   const leadSel = h('select', {}, h('option', { value: '' }, leads.length ? 'No lead auditor (the template is final at once, all points)' : 'No lead auditor yet (Team page)'),
     leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
@@ -429,7 +435,7 @@ async function viewTemplate(id) {
     add(settings, shellEdit() ? h('label', { class: 'f' }, 'Template name *', name) : h('div', { class: 'f' }, h('div', { class: 'small muted' }, 'Template name'), h('div', { class: 'rtitle' }, t.name)),
       isNew ? null : h('div', { class: 'small' }, h('span', { class: 'badge ' + (status === 'final' ? 'co' : 'info') }, statusText)),
       shellEdit() ? h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', siteSel), h('label', { class: 'f' }, 'Lead auditor (sets the points and finalises)', leadSel))
-        : h('div', { class: 'small' }, h('b', {}, 'Site / plant: '), t.site || '—', ' · ', h('b', {}, 'Lead auditor: '), t.lead_name || '—'),
+        : h('div', { class: 'small' }, h('b', {}, 'Site / plant: '), t.site || ME?.company || '—', ' · ', h('b', {}, 'Lead auditor: '), t.lead_name || '—'),
       DATA.points ? [h('div', { class: 'step' }, 'Checklist style'), h('div', { class: 'chips' },
         chip('Regulation clauses (Yes / No / N/A per sentence)', cfg.mode === 'clauses', () => { cfg.mode = 'clauses'; changed(); }),
         chip('Audit points (question + evidence; Compliant / Not compliant)' + (isBeta() ? ' – Beta' : ''), cfg.mode === 'points', () => { cfg.mode = 'points'; changed(); })),
@@ -619,7 +625,7 @@ async function viewAudit(id) {
     }); }, 700);
   }
   const fName = h('input', { type: 'text', value: a.name, oninput: () => queueSave(), disabled: ro() });
-  const fSite = h('input', { type: 'text', value: a.site || '', placeholder: 'Site / plant', oninput: () => queueSave(), disabled: true });
+  const fSite = h('input', { type: 'text', value: a.site || ME?.company || '', placeholder: 'Site / plant', oninput: () => queueSave(), disabled: true });
   // the server returns what it saved (values from Medhanta as at saving): keep the page in step without redrawing
   function syncSaved(r) {
     if (!r?.header) return;
@@ -775,7 +781,7 @@ async function viewPrint(id) {
   $app.replaceChildren(h('div', { class: 'rep' },
     h('div', { class: 'row noprint', style: 'margin-bottom:10px' }, h('a', { class: 'btn pri', href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('button', { class: 'btn', onclick: () => window.print() }, 'Print'), h('a', { class: 'btn', href: '#/audit/' + id }, 'Back to audit')),
     h('h1', {}, a.name),
-    h('p', {}, [a.site && 'Site: ' + a.site, a.auditor && (a.flow ? 'Lead auditor: ' : 'Auditor: ') + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
+    h('p', {}, [siteLine(a.site), a.auditor && (a.flow ? 'Lead auditor: ' : 'Auditor: ') + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
     mode === 'points' && isBeta() ? h('p', { class: 'small' }, h('b', {}, 'Audit points: ' + BETA)) : null,
     h('p', { class: 'small' }, 'Template: ', a.template_name, ' · Markets: ', cfg.markets.map((m) => MARKETS[m].label).join(', '), ' · Plant types: ', ['general GMP', ...cfg.plants].join(', ')),
     a.flow ? h('p', {}, h('b', {}, `Internal audit · ${s.total} lines: Compliant ${s.yes} · Partially ${s.partial} · Conditionally ${s.cond} · Not compliant ${s.no} · N/A ${s.na} · not answered ${s.total - s.done}`)) :

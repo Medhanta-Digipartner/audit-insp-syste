@@ -89,6 +89,24 @@ test('5. the site name is the setting SITE_NAME, never the placeholder "Site"', 
   assert.equal((await C.m1('GET', '/api/me')).j.company, 'Pune plant');
 });
 
+test('5b. one site: an empty stored site shows the one site everywhere; the site list has exactly that one entry', async () => {
+  const aid = await newAudit('No site');
+  await db`update audits set site = null where id = ${aid}`; await db`update templates set site = '' where id = ${tid}`;
+  assert.equal((await C.hod('GET', '/api/audits/' + aid)).j.site, 'Pune plant');
+  assert.deepEqual((await C.hod('GET', '/api/audits/' + aid)).j.sites, ['Pune plant']); // one entry: the screen pre-selects it
+  assert.equal((await C.hod('GET', '/api/audits')).j.find((x) => x.id === aid).site, 'Pune plant');
+  assert.equal((await C.hod('GET', '/api/templates/' + tid)).j.site, 'Pune plant');
+  assert.equal((await C.hod('GET', '/api/templates')).j.find((x) => x.id === tid).site, 'Pune plant');
+  assert.deepEqual((await C.hod('GET', '/api/team')).j.sites, ['Pune plant']);
+  // a new audit stores the one site itself (the server sets it; the screen's choice cannot change it)
+  const a2 = await newAudit('Stored site');
+  assert.equal((await db`select site from audits where id = ${a2}`)[0].site, 'Pune plant');
+  // the screens: one site -> no empty choice; headers fall back to the user's site
+  const app = fs.readFileSync(new URL('../../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /if \(opts\.length === 1\) return h\('select', \{\}, h\('option', \{ value: opts\[0\], selected: true \}/);
+  assert.match(app, /const x = site \|\| ME\?\.company/);
+});
+
 test('(a) an auditor whose points are all answered keeps his audit listed, with the state of his points', async () => {
   const aid = await newAudit('Done list'); const k = auditLines(DATA, (await C.hod('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
   await C.ld('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2, reverifier: U.m3 } }, lines: { [k]: { answerer: U.po } } });
