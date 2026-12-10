@@ -110,7 +110,6 @@ function drawNav(view) {
 }
 let skipNext = false;
 window.addEventListener('hashchange', () => { if (skipNext) { skipNext = false; return; } if (!leaveGuard()) return; route(); });
-route();
 let dirty = false;
 function leaveGuard() { if (dirty && !confirm('You have unsaved changes. Leave this page?')) { skipNext = true; history.back(); return false; } dirty = false; return true; }
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -968,3 +967,7 @@ function viewAccount() {
     h('h3', {}, 'Your rights in Medhanta CLEAR'), h('ul', {}, ME.permissions.map((c) => h('li', {}, RIGHTS[c] || c))),
     h('p', { class: 'small muted' }, 'Your login, password and rights are managed in Medhanta. Ask your administrator for changes.')));
 }
+
+// first route only now, after every const of this module exists (a fresh load of #/login used to hit endedLine before
+// its definition: "Cannot access 'endedLine' before initialization", live bug 1.28.48)
+route();

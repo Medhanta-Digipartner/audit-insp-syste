@@ -14,6 +14,23 @@ const P = await startPlatform('e2e-'); const { base } = P;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-e2e-'));
 test.after(() => { P.close(); fs.rmSync(tmp, { recursive: true }); });
 
+// live bug 1.28.48 (lead 10 Dec): a fresh page load of #/login threw "Cannot access 'endedLine' before initialization"
+// (the router ran before the rest of app.js was evaluated) instead of showing the sign-in box
+test('browser: a fresh load of #/login (and of a deep link while signed out) shows the sign-in box, no script error', { skip: !E2E }, async () => {
+  const { createRequire } = await import('node:module');
+  const { chromium } = createRequire(process.env.PW_MODULES || './node_modules/')('playwright-core');
+  const br = await chromium.launch({ executablePath: process.env.PW_CHROME || undefined });
+  try {
+    for (const hash of ['#/login', '#/audit/1']) {
+      const ctx = await br.newContext(); const pg = await ctx.newPage(); const errs = [];
+      pg.on('pageerror', (e) => errs.push(e.message));
+      await pg.goto(base + '/' + hash); await pg.waitForSelector('a[href="/login"]', { timeout: 15000 });
+      assert.equal(await pg.locator('text=Sign in with your Medhanta login.').count(), 1, hash);
+      assert.deepEqual(errs, [], hash); await ctx.close();
+    }
+  } finally { await br.close(); }
+});
+
 test('browser: each role signs in through core and sees its pages; HoD sees no points of an open audit', { skip: !E2E }, async () => {
   const { createRequire } = await import('node:module');
   const { chromium } = createRequire(process.env.PW_MODULES || './node_modules/')('playwright-core');
