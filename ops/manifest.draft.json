@@ -21,6 +21,10 @@
     {
       "code": "audit.audit.close",
       "label": "Final approver: approve or reject the closure of audits"
+    },
+    {
+      "code": "audit.view",
+      "label": "View closed audits"
     }
   ],
   "signon": {
@@ -36,6 +40,9 @@
       "room_v1",
       "equipment_v1",
       "product_v1"
+    ],
+    "qms": [
+      "document_text_v1"
     ]
   },
   "source": {

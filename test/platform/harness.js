@@ -17,7 +17,7 @@ export const appDb = (db) => postgres(`${APP}/${db}`, { max: 1, onnotice: () => 
 export const sqlstate = async (q) => { try { await q; return 'ok'; } catch (e) { return e.code; } };
 const listen = (srv) => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${srv.address().port}`)));
 // The codes of each role (select.js ROLE_CODES): the audit team gets both of its codes.
-export const CODES = { qa: ROLE_CODES.qa, lead: ROLE_CODES.lead, member: ROLE_CODES.member, approver: ROLE_CODES.approver };
+export const CODES = { qa: ROLE_CODES.qa, lead: ROLE_CODES.lead, member: ROLE_CODES.member, approver: ROLE_CODES.approver, viewer: ROLE_CODES.viewer };
 
 // ---------- stand-in core: OIDC code flow + PKCE, /me with the permissions claim, refresh, JWKS, session end ----------
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -79,7 +79,10 @@ export async function startPlatform(prefix) {
   // What apply does for a licensed product: its links switched on through the platform's own function.
   await idSu`select platform.set_link('audit_app', array['employee_v1', 'permission_grant_v1'], true, 'CC-A1', 'audit reads employees and their audit rights')`;
   await mdSu`select platform.set_link('audit_app', array['room_v1', 'equipment_v1', 'product_v1'], true, 'CC-A2', 'audit reads master data')`;
-  Object.assign(process.env, { AUDIT_DATABASE_URL: `${APP}/audit`, IDENTITY_DATABASE_URL: `${APP}/identity`, MASTER_DATA_DATABASE_URL: `${APP}/master_data`,
+  // round 2: the SOP finder's pool = the QMS documents in force (manifest read qms document_text_v1)
+  const qmsSu = su('qms');
+  await qmsSu`select platform.set_link('audit_app', array['document_text_v1'], true, 'CC-A3', 'audit reads the QMS documents in force (SOP finder)')`;
+  Object.assign(process.env, { AUDIT_DATABASE_URL: `${APP}/audit`, IDENTITY_DATABASE_URL: `${APP}/identity`, MASTER_DATA_DATABASE_URL: `${APP}/master_data`, QMS_DATABASE_URL: `${APP}/qms`,
     OIDC_ISSUER: core.issuer, OIDC_CLIENT_SECRET: core.secret, OIDC_REDIRECT_URI: 'http://placeholder/cb', COOKIE_SECURE: 'false', SITE_NAME: 'Pune plant' });
   // the redirect URI needs the port: start, then point the client at it
   const { start } = await import('../../server.js');
@@ -148,7 +151,7 @@ export async function startPlatform(prefix) {
   }
   async function close() {
     server?.close(); coreSrv.close();
-    await idSu.end(); await mdSu.end(); await auditSu.end();
+    await idSu.end(); await mdSu.end(); await auditSu.end(); await qmsSu.end();
   }
-  return { base, deps, server, idSu, mdSu, auditSu, applied, ids, person, browser, as, grant, setActive, close };
+  return { base, deps, server, idSu, mdSu, auditSu, qmsSu, applied, ids, person, browser, as, grant, setActive, close };
 }

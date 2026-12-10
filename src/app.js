@@ -15,10 +15,11 @@ import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { MARKETS, AREA_NAMES, ANSWERS, GRADES, modeOf, auditLines, lineStats, answersFor, otherKey,
   FLOW_ANSWERS, NOT_MET, STATES, ROLES, stateOf, assigneeOf, flowCan, flowStats, cleanRisks, riskText, trailDetail,
-  canSeeContent, canAssign, canClose, cleanRiskDecisions, rdText, canUse, ROLE_PAGES, assignGaps, roleOf } from '../public/select.js';
+  canSeeContent, canAssign, canClose, cleanRiskDecisions, rdText, canUse, ROLE_PAGES, assignGaps, roleOf, ROLE_ORDER, ROLE_CODES, riskReview, RISK_LEVELS } from '../public/select.js';
 import { asPermissions, newVerifier, challengeOf } from './signon.js';
 import { ConnectionOff, KINDS, isUuid } from './core-links.js';
 import { pdfInWorker } from './pdf-worker.js';
+import { aiConfig, aiPost } from './ai.js';
 
 export const PRODUCT = 'Medhanta CLEAR'; // owner 20 Nov 2026; product key stays 'audit'
 
@@ -101,8 +102,12 @@ export function createApp(deps) {
     }
     const s = await store.loadSession(key, IDLE, touch);
     if (!s || !s.permissions.length) { if (s) await store.deleteSession(key); return null; }
-    return { id: s.sub, dbId: s.id, login: s.login, email: s.login, name: s.name, company: deps.siteName || s.company, permissions: s.permissions, role: roleOf(s.permissions) };
+    return { id: s.sub, dbId: s.id, login: s.login, email: s.login, name: s.name, company: siteOf(s.company), permissions: s.permissions, role: roleOf(s.permissions) };
   }
+  // The site's name (lead 10 Dec): neither core nor master data publishes one, so it is the setting SITE_NAME. The
+  // database's placeholder row ("Site", 0001) is never shown: audits and templates saved with it show SITE_NAME (or nothing).
+  const SITE = deps.siteName || '';
+  const siteOf = (x) => (x && x !== 'Site' ? x : SITE);
   const has = (u, code) => u.permissions.includes(code);
   function qaOnly(u, msg = 'Only the HoD can do this.') { if (u.role !== 'qa') throw new HttpErr(403, msg); }
 
@@ -241,7 +246,7 @@ export function createApp(deps) {
   // ---------- templates (owner 9 Dec): HoD = shell; the named lead = points + finalise ----------
   function tplOut(t, u) {
     const cfg = t.config;
-    const out = { id: t.id, name: t.name, data_version: t.data_version, updated: iso(t.updated), updated_by: t.updated_by, site: t.site || '', lead_id: t.lead_id ?? null,
+    const out = { id: t.id, name: t.name, data_version: t.data_version, updated: iso(t.updated), updated_by: t.updated_by, site: siteOf(t.site), lead_id: t.lead_id ?? null,
       lead_name: t.lead_name || '', status: t.status || 'final', points_removed: Object.keys(cfg.removed || {}).length, company_points: (cfg.company_items || []).length, config: cfg };
     if (!(u.role === 'lead' && t.lead_id === u.id)) { const { removed, company_items, ...shell } = cfg; out.config = shell; } // the HoD sees no point edits
     return out;
@@ -327,20 +332,35 @@ export function createApp(deps) {
   }
 
   // ---------- Team (platform): people and rights come from core; the HoD keeps the department list ----------
+  // One role per person (roleOf: the first of ROLE_ORDER wins). Someone granted codes of two or more roles gets a note
+  // on the Team page saying which one is used here (lead 10 Dec).
+  const ROLE_SHORT = { qa: 'HoD', approver: 'final approver', lead: 'lead auditor', member: 'audit team', viewer: 'viewer' };
+  function roleNote(codes) {
+    const rs = ROLE_ORDER.filter((r) => ROLE_CODES[r].some((c) => (codes || []).includes(c)));
+    return rs.length > 1 ? { role_note: `Has rights of ${rs.length} roles (${rs.map((r) => ROLE_SHORT[r]).join(', ')}): only ${ROLE_SHORT[rs[0]]} is used here.` } : {};
+  }
   async function team(req, res, p, m, u) {
     if (p === '/api/team' && m === 'GET') {
       let people = [], people_off = null;
-      try { people = (await holders()).map((x) => ({ id: x.id, name: x.name, role: roleOf(x.codes), codes: x.codes, dept: '', active: true, ...(u.role === 'qa' ? { login: x.login } : {}) })); }
+      try { people = (await holders()).map((x) => ({ id: x.id, name: x.name, role: roleOf(x.codes), codes: x.codes, dept: '', active: true, ...(u.role === 'qa' ? { login: x.login } : {}), ...roleNote(x.codes) })); }
       catch (e) { if (!(e instanceof ConnectionOff)) throw e; people_off = e.message; }
-      return send(res, 200, { people, ...(people_off ? { people_off } : {}), departments: await depts(), sites: [u.company], roles: ROLES, platform: true });
+      return send(res, 200, { people, ...(people_off ? { people_off } : {}), departments: await depts(), sites: u.company ? [u.company] : [], roles: ROLES, platform: true });
     }
     qaOnly(u, 'Only the HoD can change the department list.');
     const b = await readBody(req, 20_000);
+    // the department list is the HoD's; adding and removing one is in the trail (lead 10 Dec)
+    const dtrail = (db, action, name) => db`insert into audit_trail (user_id, user_name, user_login, action, object_type, detail)
+      values (${u.dbId}, ${u.name}, ${u.login}, ${action}, 'department', ${sql.json({ name })})`;
     if (p === '/api/team/departments' && m === 'POST') {
       const n = str(b.name, 80); if (!n) throw new HttpErr(400, 'Department name required');
-      await sql`insert into departments (name) values (${n}) on conflict do nothing`; return send(res, 200, { ok: true });
+      await sql.begin(async (tx) => { const r = await tx`insert into departments (name) values (${n}) on conflict do nothing returning name`; if (r.length) await dtrail(tx, 'department added', n); });
+      return send(res, 200, { ok: true });
     }
-    if (p === '/api/team/departments' && m === 'DELETE') { await sql`delete from departments where name = ${str(b.name, 80)}`; return send(res, 200, { ok: true }); }
+    if (p === '/api/team/departments' && m === 'DELETE') {
+      const n = str(b.name, 80);
+      await sql.begin(async (tx) => { const r = await tx`delete from departments where name = ${n} returning name`; if (r.length) await dtrail(tx, 'department removed', n); });
+      return send(res, 200, { ok: true });
+    }
     throw new HttpErr(404, 'People, logins and rights are managed in Medhanta. Ask your administrator.');
   }
 
@@ -348,9 +368,10 @@ export function createApp(deps) {
   const who = (u) => ({ id: u.id, name: u.name, at: now() });
   // which audits a person sees: HoD all; lead auditor his own; approver every internal audit; audit team the internal audits
   // where he is an auditor / verifier / re-verifier (area or single point) or did work before (read-only)
-  function mineAudit(u, flow, answers) {
+  function mineAudit(u, flow, answers, status) {
     if (u.role === 'qa') return true;
     if (!flow) return false;
+    if (u.role === 'viewer') return status === 'closed'; // read only, closed internal audits only (lead 10 Dec)
     if (u.role === 'lead') return flow.lead === u.id;
     if (u.role === 'approver') return true;
     return Object.values(flow.areas || {}).some((e) => [e.answerer, e.verifier, e.reverifier].includes(u.id)) || Object.values(flow.lines || {}).some((e) => e.answerer === u.id)
@@ -418,15 +439,20 @@ export function createApp(deps) {
       return { people: [...out.values()] };
     } catch (e) { if (!(e instanceof ConnectionOff)) throw e; return { people: [...out.values()], people_off: e.message }; }
   }
+  // who may verify / re-verify now (gap warning, lead 10 Dec): active holders of audit.audit.verify; null when identity is off
+  async function verifiersNow() {
+    try { return new Set((await holders()).filter((x) => x.codes.includes('audit.audit.verify')).map((x) => x.id)); }
+    catch (e) { if (e instanceof ConnectionOff) return null; throw e; }
+  }
   async function hasApprover() {
     try { return (await holders()).some((x) => roleOf(x.codes) === 'approver'); } catch (e) { if (e instanceof ConnectionOff) return null; throw e; }
   }
 
-  function cleanFlowAnswer(b) {
+  function cleanFlowAnswer(b, sug = null) {
     const a = FLOW_ANSWERS.set.includes(b.a) ? b.a : ''; if (!a) throw new HttpErr(400, 'Choose a status: ' + FLOW_ANSWERS.set.join(' / '));
     const cond = str(b.cond, 2000); if (a === 'Conditionally compliant' && !cond) throw new HttpErr(400, 'Conditionally compliant: write the condition.');
     const met = !NOT_MET.has(a); let risks;
-    try { risks = met ? [] : cleanRisks(b.risks, null); } catch (e) { throw new HttpErr(400, e.message); }
+    try { risks = met ? [] : cleanRisks(b.risks, sug); } catch (e) { throw new HttpErr(400, e.message); }
     const out = { a, ev: str(b.ev, 4000), note: str(b.note, 4000), cond: a === 'Conditionally compliant' ? cond : '', grade: !met && GRADES.includes(b.grade) ? b.grade : '', risks };
     for (const k of Object.keys(out)) if (!out[k] || (Array.isArray(out[k]) && !out[k].length)) delete out[k];
     return out;
@@ -436,6 +462,7 @@ export function createApp(deps) {
   // none of it. Exports / closing / runs = HoD + final approver; the HoD only after the audit is closed (owner 10 Dec).
   const FULL_SUBS = new Set(['/export.xlsx', '/export.pdf', '/closing', '/runs', '/auto']);
   const HOD_OPEN_DENY = new Set(['/trail', '/export.xlsx', '/export.pdf', '/files', '/line', '/risk', '/sop']);
+  const VIEWER_SUBS = new Set(['', '/closing', '/export.xlsx', '/export.pdf', '/runs']);
   const CONTENT_SUBS = new Set(['/trail', '/export.xlsx', '/export.pdf', '/closing', '/runs', '/files', '/line', '/risk', '/auto', '/sop']);
   const areaProgress = (lines, answers) => { const o = {};
     for (const l of lines) { const p = o[l.area] ||= { area: l.area, total: 0, open: 0, answered: 0, returned: 0, verified: 0, reverified: 0 }; p.total++; p[stateOf(answers[l.key]) || 'open']++; }
@@ -458,18 +485,118 @@ export function createApp(deps) {
     catch (e) { if (e.busy) throw new HttpErr(429, e.message); throw e; }
   }
 
+  // ---------- AI features (round 2, lead 10 Dec 2026): see src/ai.js for the settings ----------
+  // Each feature is off unless switched on by its own setting. Jobs (minutes long) are kept in memory: POST starts one,
+  // the page polls GET /api/<kind>/<job> (own jobs only). Limits per person per hour and at most N running per feature;
+  // the spend of every finished call is written to ai_usage (no text) and a feature stops at its cap.
+  const AI = deps.ai || aiConfig({});
+  const aiOn = (k) => !!AI.features[k];
+  const LIMIT = { risk: [10, 2], sop: [10, 2], fix: [10, 2], ask: [30, 4] }; // per hour per person, running at once
+  const aiJobs = new Map(); const aiTimes = new Map();
+  const running = (k) => [...aiJobs.values()].filter((j) => j.kind === k && j.status === 'running').length;
+  const BUSY = { risk: 'The suggestion service is busy. Please try again in a few minutes.', sop: 'The SOP finder is busy. Please try again in a minute.',
+    fix: 'The fix advice service is busy. Please try again in a few minutes.', ask: 'Ask is busy. Please try again in a minute.' };
+  async function aiGate(kind, u) {
+    const [perHour, maxRun] = LIMIT[kind]; const key = kind + ':' + u.id;
+    const t = (aiTimes.get(key) || []).filter((x) => x > Date.now() - 3600e3);
+    if (t.length >= perHour) throw new HttpErr(429, `Limit reached: ${perHour} requests per hour. Please try later.`);
+    if (running(kind) >= maxRun) throw new HttpErr(429, BUSY[kind]);
+    const [{ s }] = await sql`select coalesce(sum(cost_usd), 0)::float8 as s from ai_usage where feature = ${kind}`;
+    if (s + (running(kind) + 1) * AI.est[kind] > AI.caps[kind] + 1e-9) throw new HttpErr(429, `This AI feature has reached its spending limit (US$${AI.caps[kind]}). Ask your administrator.`);
+    t.push(Date.now()); aiTimes.set(key, t);
+  }
+  // one finished engine call -> the ledger (cost as reported; an answer without a cost counts the estimate)
+  const answered = (r) => r && (r.status === 'answered' || r.status === 'ok');
+  async function aiRecord(kind, u, r, at = {}) {
+    const m = r?.meta || {}; const c = Number(m.cost_usd);
+    const cost = Number.isFinite(c) && c >= 0 ? c : answered(r) ? AI.est[kind] : 0;
+    await sql`insert into ai_usage (feature, employee_id, audit_id, line_key, status, cost_usd, seconds, model)
+      values (${kind}, ${u.id}, ${at.audit ?? null}, ${at.key || ''}, ${str(r?.status, 40) || 'none'}, ${cost}, ${Number.isFinite(Number(m.seconds)) ? Number(m.seconds) : null}, ${str(m.model, 80)})`
+      .catch((e) => console.error('ai_usage', e.code || e.message));
+  }
+  function aiStart(kind, u, at, call, shape = (r) => r, onDone = () => {}) {
+    const id = crypto.randomBytes(12).toString('hex'); const job = { kind, user: u.id, audit: at.audit ?? null, key: at.key || '', status: 'running', result: null, t: Date.now(), at: now() };
+    aiJobs.set(id, job);
+    call().then(async (r) => { await aiRecord(kind, u, r, at); job.result = shape(r); job.status = 'done'; try { await onDone(job.result); } catch (e) { console.error('ai done', e.code || e.message); } });
+    for (const [k, j] of aiJobs) if (j.t < Date.now() - 3 * 3600e3) aiJobs.delete(k); // forget jobs after 3 hours
+    return { status: 'running', job: id };
+  }
+  const aiJob = (kind, u, id) => { const j = aiJobs.get(id); if (!j || j.kind !== kind || j.user !== u.id) throw new HttpErr(404, 'Not found'); return j; };
+  const aiShown = (j) => { if (j.status === 'running') return { status: 'running' }; const { meta, ...shown } = j.result || {}; return shown; }; // cost stays in the ledger
+
+  // Risk engine input (fixadvice/risk/live INTERFACE.md, as on the CLEAR website): the audit point (our words) or the
+  // regulation unit as the question, the shown regulation text (never WHO / PIC/S text), the auditor's status and words, the
+  // plant types, and the names its privacy check keeps out of web searches.
+  function riskInput(l, cfg, f, nm) {
+    const clause = (it, text) => ({ ref: it.ref, text: text ?? it.text });
+    let question = '', clauses = [];
+    if (l.kind === 'point') { question = l.point.verify || l.point.question; clauses = l.point.clauses.map((c) => ITEM.get(c.item)).filter(Boolean).map((it) => clause(it)); }
+    else if (l.kind === 'company') question = l.text;
+    else { question = l.text; clauses = [clause(l.item)]; }
+    const plant_types = cfg.plants.map((k) => String(DATA.plant_types[k] || k).split(' (')[0]);
+    const evidence = [f.evidence_seen, f.condition && 'Condition agreed: ' + f.condition].filter(Boolean).join(' ');
+    return { question, clauses, status: f.status.split(' ')[0], observation: f.observation, evidence, grade: f.grade, plant_types, names: nm };
+  }
+  // engine answer -> the page shape {status:'ok', overall, now:[text], risks:[{risk, level, mitigation, why, basis}]};
+  // levels must be High / Medium / Low (set by the engine's code), else no suggestion
+  function riskShape(r) {
+    if (!r || r.status !== 'answered') return { status: 'unavailable', message: typeof r?.message === 'string' ? r.message.slice(0, 500) : 'No suggestion could be made for this point.' };
+    const txt = (x) => (typeof x === 'string' ? x.trim() : '');
+    const risks = (Array.isArray(r.risks) ? r.risks : []).slice(0, 12).map((x) => ({
+      risk: txt(x.risk).slice(0, 1000), level: x.level,
+      mitigation: (Array.isArray(x.actions) ? x.actions : []).map(txt).filter(Boolean).map((f) => '• ' + f).join('\n').slice(0, 4000),
+      why: txt(x.reason).slice(0, 600), basis: txt(x.why).slice(0, 1500) })).filter((x) => x.risk);
+    if (!risks.length || risks.some((x) => !RISK_LEVELS.includes(x.level))) return { status: 'unavailable', message: 'No suggestion could be made for this point.' };
+    for (const x of risks) for (const k of ['why', 'basis']) if (!x[k]) delete x[k];
+    const overall = RISK_LEVELS.includes(r.overall?.level) ? { level: r.overall.level, reason: txt(r.overall.reason).slice(0, 600) } : null;
+    const nowList = (Array.isArray(r.do_now) ? r.do_now : []).map(txt).filter(Boolean).slice(0, 8).map((x) => x.slice(0, 600));
+    return { status: 'ok', overall, now: nowList, risks };
+  }
+  // SOP finder: what it gets for an audit point + the observation, and the pool it searches
+  const sopPayload = (pt, question, obs) => ({ question, observation: obs, verify: pt?.verify || '', evidence: pt?.evidence || [],
+    clauses: (pt?.clauses || []).map((c) => ITEM.get(c.item)).filter(Boolean).map((it) => ({ ref: it.ref, text: it.text })) });
+  let poolCache = null; // { at, pool, rows }
+  async function sopPool() {
+    if (poolCache && poolCache.at > Date.now() - AI.poolTtlMs) return poolCache;
+    let rows = [];
+    if (links?.linked('qms')) rows = await links.documents(); // ConnectionOff -> 503 "Connection to QMS is off"
+    if (rows.length) {
+      const hash = crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+      poolCache = { at: Date.now(), pool: { kind: 'qms', hash, label: `${SITE ? SITE + ' ' : ''}SOPs in force (QMS)` }, rows };
+    } else if (AI.sopPool) poolCache = { at: Date.now(), pool: { kind: 'named', name: AI.sopPool, label: AI.sopPoolLabel }, rows: null };
+    else poolCache = { at: Date.now(), pool: null, rows: null };
+    return poolCache;
+  }
+  async function sopFind(payload, pc) {
+    let r = await aiPost(AI, '/sop', { ...payload, pool: pc.pool }, 10 * 60_000);
+    // the bridge keeps the QMS pool by its hash; it asks for the documents only when it does not have them yet
+    if (r?.status === 'need_pool' && pc.rows) r = await aiPost(AI, '/sop', { ...payload, pool: { ...pc.pool, rows: pc.rows } }, 30 * 60_000);
+    if (r?.status === 'need_pool') r = { status: 'unavailable', message: 'The SOP finder is not available right now. Please try again later.' };
+    return r;
+  }
+  async function sopJobFor(u, pt, question, obs, at, onDone) {
+    const pc = await sopPool();
+    if (!pc.pool) return { status: 'unavailable', message: 'There are no SOPs to search: QMS has no documents in force with text, and no other SOP library is set. Ask your administrator.' };
+    await aiGate('sop', u);
+    return aiStart('sop', u, at, () => sopFind(sopPayload(pt, question, obs), pc), (r) => r, onDone);
+  }
+
   // One internal-audit route. ctx: { db (sql or the transaction holding the audit row lock), m, sub, subId, tail, a, u, b, url }.
   // Returns a JSON body (200) or a function(res) that writes the reply.
   async function flowRoute({ db, m, sub, subId, tail, a, u, b, url }) {
     const cfg = a.config; const flow = a.flow; const answers = a.answers || {}; const open = a.status === 'open';
     if (tail && sub !== '/runs') throw new HttpErr(404, 'Not found');
     if (!canSeeContent(u) && CONTENT_SUBS.has(sub)) throw new HttpErr(403, 'The lead auditor assigns people; the audit content is not shown to this role.');
-    const full = u.role === 'qa' || u.role === 'approver';
+    // viewer (audit.view): GET only, the closing summary, the report (audit page data for the print page), exports and
+    // Audit Assistant reports of a CLOSED audit (mineAudit); no trail, files or actions
+    if (u.role === 'viewer' && (m !== 'GET' || !VIEWER_SUBS.has(sub))) throw new HttpErr(403, 'Read only: you see the closing summary, report and exports of closed audits.');
+    const full = u.role === 'qa' || u.role === 'approver' || u.role === 'viewer';
     if (!full && FULL_SUBS.has(sub) && m === 'GET') throw new HttpErr(403, 'Only the HoD and the final approver can see this.');
     const hodOpen = u.role === 'qa' && open;
     if (hodOpen && HOD_OPEN_DENY.has(sub)) throw new HttpErr(403, 'The HoD sees the audit answers, trail and exports after the audit is closed.');
     const mine = () => ownKeys(u, flow, answers, cfg, open);
-    const gapsOf = (fl) => assignGaps(fl, auditLines(DATA, cfg), answers).map((x) => ({ area: x.area, verify: x.verify.length, reverify: x.reverify.length }));
+    let ver0; const vers = async () => (ver0 === undefined ? (ver0 = await verifiersNow()) : ver0);
+    const gapsOf = async (fl) => assignGaps(fl, auditLines(DATA, cfg), answers, await vers()).map((x) => ({ area: x.area, verify: x.verify.length, reverify: x.reverify.length }));
     const save = (patch = {}) => db`update audits set answers = ${sql.json(answers)}, flow = ${sql.json(patch.flow || flow)}, status = ${patch.status || a.status},
       updated = now(), updated_by = ${u.login} where id = ${a.id}`;
     const lineOf = (key) => { const l = auditLines(DATA, cfg).find((x) => x.key === key); if (!l) throw new HttpErr(404, 'Unknown line'); return l; };
@@ -479,13 +606,13 @@ export function createApp(deps) {
       if (sub === '/export.xlsx') return exportXlsx(a, cfg, answers, u, { flow, trail: await trailRows(a.id), names: pname });
       if (sub === '/export.pdf') return pdfReply(await pdfOf(a, { config: cfg, answers, header: a.header || {}, flow, people: pname, trail: await trailRows(a.id) }, u), a);
       if (sub === '') {
-        const base = { ...a, departments: await depts(), sites: [a.site || u.company] };
-        if (!canSeeContent(u)) return { ...base, answers: {}, flow, files: [], lead_view: true, ...(await peopleFor(u, flow)), gaps: gapsOf(flow) };
+        const base = { ...a, departments: await depts(), sites: [a.site || u.company].filter(Boolean) };
+        if (!canSeeContent(u)) return { ...base, answers: {}, flow, files: [], lead_view: true, ...(await peopleFor(u, flow)), gaps: await gapsOf(flow) };
         if (hodOpen) return { ...base, answers: {}, flow: { areas: flow.areas || {}, lines: {}, names: flow.names || {}, ...(flow.lead ? { lead: flow.lead } : {}) }, files: [], hod_view: true,
-          ...(await peopleFor(u, flow)), gaps: gapsOf(flow), progress: areaProgress(auditLines(DATA, cfg), answers) };
+          ...(await peopleFor(u, flow)), gaps: await gapsOf(flow), progress: areaProgress(auditLines(DATA, cfg), answers) };
         if (!full) { const k = mine(); return { ...base, answers: Object.fromEntries(Object.entries(answers).filter(([x]) => k.has(x))), flow,
           files: (await filesOf(a.id)).filter((f) => k.has(f.key)), ...(await peopleFor(u, flow)), member_view: true, own_keys: [...k] }; }
-        return { ...base, answers, flow, files: await filesOf(a.id), ...(await peopleFor(u, flow)), gaps: gapsOf(flow) };
+        return { ...base, answers, flow, files: u.role === 'viewer' ? [] : await filesOf(a.id), ...(await peopleFor(u, flow)), gaps: await gapsOf(flow), ...(u.role === 'viewer' ? { viewer: true } : {}) };
       }
       if (sub === '/auto') return { status: 'none' };
       if (sub === '/runs') {
@@ -504,14 +631,14 @@ export function createApp(deps) {
         const counts = Object.fromEntries([...FLOW_ANSWERS.set, 'Not answered'].map((k) => [k, 0]));
         for (const l of lines) counts[answers[l.key]?.a || 'Not answered']++;
         const decided = lines.filter((l) => stateOf(answers[l.key]) === 'reverified').length;
-        if (hodOpen) return { total: lines.length, decided, ready: decided === lines.length && open, status: a.status, gaps: gapsOf(flow), hod_view: true, approver: await hasApprover() };
+        if (hodOpen) return { total: lines.length, decided, ready: decided === lines.length && open, status: a.status, gaps: await gapsOf(flow), hod_view: true, approver: await hasApprover() };
         const not_met = lines.filter((l) => NOT_MET.has(answers[l.key]?.a)).sort((x, y) => FLOW_ANSWERS.set.indexOf(answers[y.key].a) - FLOW_ANSWERS.set.indexOf(answers[x.key].a)).map((l) => {
           const v = answers[l.key]; const g = assigneeOf(flow, l);
           return { key: l.key, area: l.area, title: lineTitle(l), a: v.a, cond: v.cond || '', ev: v.ev || '', note: v.note || '', grade: v.grade || '', risks: v.risks || [], state: stateOf(v),
             ans: v.ans || null, ver: v.ver || null, rev: v.rev || null, auditor: pname[g.answerer] || '', auditor_dept: g.dept, verifier: pname[g.verifier] || '', verifier_dept: g.vdept,
             reverifier: pname[g.reverifier] || '', reverifier_dept: g.rdept };
         });
-        return { total: lines.length, counts, decided, ready: decided === lines.length && open, status: a.status, not_met, gaps: open ? gapsOf(flow) : [] };
+        return { total: lines.length, counts, decided, ready: decided === lines.length && open, status: a.status, not_met, gaps: open ? await gapsOf(flow) : [] };
       }
       if (sub === '/files' && subId) {
         const [f] = await sql`select * from attachments where id = ${+subId} and audit_id = ${a.id} and removed_at is null`;
@@ -563,17 +690,34 @@ export function createApp(deps) {
     }
     if (sub === '' && m === 'DELETE') return withdraw(db, a, u, b);
     if (m !== 'POST') throw new HttpErr(405, 'Method not allowed');
-    // AI parts (round 2 / 3): the same access rules as on web/, then "not switched on"
+    // AI parts (round 2): only the audit team member who may answer the point now (round 1 access rules), with the
+    // auditor right; each feature off unless switched on (src/ai.js)
     if (sub === '/sop') {
       const l = auditLines(DATA, cfg).find((x) => x.key === str(b.key, 120));
       if (!l || l.kind !== 'point') throw new HttpErr(400, 'Choose an audit point of this audit.');
       if (u.role === 'qa' || u.role === 'lead' || flowCan('answer', { user: u, open, v: answers[l.key], asg: assigneeOf(flow, l) })) throw new HttpErr(403, 'Only the audit team member who may answer this point can pull its SOPs.');
-      return { status: 'unavailable', message: 'The SOP finder is not switched on.' };
+      if (!has(u, 'audit.audit.perform')) throw new HttpErr(403, 'You have no right to answer audit points.');
+      if (!aiOn('sop')) return { status: 'unavailable', message: 'The SOP finder is not switched on.' };
+      const obs = str(b.observation, 3000);
+      if (obs.length < 20) throw new HttpErr(400, 'Write the observation first (at least one sentence): the SOP finder needs it.');
+      // the server never sets the status; the trail gets "SOP check: <verdict> (<label>)" with no text
+      return sopJobFor(u, l.point, l.point.question, obs, { audit: a.id, key: l.key }, async (r) => {
+        if (r.status === 'answered') await trail(sql, u, a.id, l.key, `SOP check: ${str(r.verdict, 20) || '?'} (${str(r.label, 80) || 'SOP library'})`, '', '', {});
+      });
     }
-    if (sub === '/risk') {
+    if (sub === '/risk') { // a risk + fix suggestion for one not-met line, by whoever may answer it
       const l = auditLines(DATA, cfg).find((x) => x.key === b.key); if (!l) throw new HttpErr(404, 'Unknown line');
       const no = flowCan('answer', { user: u, open, v: answers[l.key] || {}, asg: assigneeOf(flow, l) }); if (no) throw new HttpErr(403, no);
-      return { status: 'unavailable', message: 'Risk and fix suggestions are not switched on yet.' };
+      if (!has(u, 'audit.audit.perform')) throw new HttpErr(403, 'You have no right to answer audit points.');
+      if (!aiOn('risk')) return { status: 'unavailable', message: 'Risk and fix suggestions are not switched on.' };
+      const status = NOT_MET.has(b.a) ? b.a : ''; if (!status) throw new HttpErr(400, 'Suggestions are for Not / Partially / Conditionally compliant points.');
+      const obs = str(b.note, 3000), ev = str(b.ev, 3000), cond = str(b.cond, 2000);
+      if (obs.length < 20) throw new HttpErr(400, 'First write the observation (at least a sentence): the suggestion is built from it.');
+      await aiGate('risk', u);
+      // the privacy check keeps these out of the engine's web searches (never sent to the model)
+      const nm = [...new Set([SITE, a.site, a.auditor, a.name, u.name, ...Object.values(flow.names || {})].filter((x) => typeof x === 'string' && x.trim()))];
+      const input = riskInput(l, cfg, { status, condition: cond, observation: obs, evidence_seen: ev, grade: GRADES.includes(b.grade) ? b.grade : '' }, nm);
+      return aiStart('risk', u, { audit: a.id, key: l.key }, () => aiPost(AI, '/risk', input, 20 * 60_000), riskShape);
     }
     if (sub === '/auto') {
       qaOnly(u, 'Only the HoD can run the Audit Assistant.');
@@ -591,7 +735,7 @@ export function createApp(deps) {
         const x = desc(flow[part]?.[k] || {}), y = desc(nf[part][k] || {}); if (x !== y) diff[part === 'areas' ? AREA_NAMES[k] || k : 'line ' + k] = { from: x, to: y };
       }
       await save({ flow: nf }); if (Object.keys(diff).length) await trail(db, u, a.id, '', 'assigned', '', '', diff);
-      const g0 = gapsOf(flow), g1 = gapsOf(nf); const an = (k) => g1.filter((x) => x[k]).map((x) => AREA_NAMES[x.area] || x.area);
+      const g0 = await gapsOf(flow), g1 = await gapsOf(nf); const an = (k) => g1.filter((x) => x[k]).map((x) => AREA_NAMES[x.area] || x.area);
       if (g1.length && JSON.stringify(g1) !== JSON.stringify(g0)) await trail(db, u, a.id, '', 'assigned with gaps', '', '', { 'areas lacking re-verifier': an('reverify').join(', '), 'areas lacking verifier': an('verify').join(', ') });
       return { ok: true, flow: hodOpen ? { ...nf, lines: {} } : nf, gaps: g1 };
     }
@@ -606,8 +750,15 @@ export function createApp(deps) {
       let nv, detail;
       const rdOf = (accept) => { try { return cleanRiskDecisions(b.rd, (v.risks || []).length, accept); } catch (e) { throw new HttpErr(400, e.message); } };
       if (act === 'answer') {
-        const x = cleanFlowAnswer(b); nv = { ...x, st: 'answered', ans: who(u), ...(v.auto ? { auto: v.auto } : {}) };
+        // a fresh AI suggestion (a finished job of this person, audit and line) replaces the one kept on the line; the auditor's
+        // rows are compared with it (confirmed / changed / removed / own rows) and that goes into the trail
+        const j = typeof b.sug === 'string' ? aiJobs.get(b.sug) : null;
+        const fresh = j && j.kind === 'risk' && j.user === u.id && j.audit === a.id && j.key === l.key && j.result?.status === 'ok' ? { risks: j.result.risks, overall: j.result.overall, now: j.result.now, at: j.at } : null;
+        const sug = fresh || v.sug || v.auto?.sug || null;
+        const x = cleanFlowAnswer(b, sug?.risks); nv = { ...x, st: 'answered', ans: who(u), ...(v.auto ? { auto: v.auto } : {}) };
+        if (sug && x.risks?.some((r) => r.si != null)) nv.sug = sug;
         detail = { status: { from: v.a || '', to: x.a }, ...(x.cond ? { condition: x.cond } : {}), ...(x.grade ? { grade: x.grade } : {}), ...(x.risks ? { risks: x.risks.map((r) => r.level).join(', ') } : {}) };
+        if (sug && (fresh || x.risks?.some((r) => r.si != null))) Object.assign(detail, { 'risk suggestion': fresh ? 'new' : 'kept' }, riskReview(x.risks || [], sug.risks));
       } else if (act === 'verify' || act === 'reverify') {
         const rd = rdOf(true); const c = str(b.comment, 2000); const sign = { ...who(u), ...(c ? { c } : {}), ...(rd.length ? { rd } : {}) };
         nv = act === 'verify' ? { ...v, st: 'verified', ver: sign } : { ...v, st: 'reverified', rev: sign }; if (act === 'verify') delete nv.back;
@@ -704,7 +855,7 @@ export function createApp(deps) {
     for (const [re, pg] of PAGE_API) if (re.test(p) && !canUse(u, pg)) throw new HttpErr(403, 'This is not part of your role.');
     if (p === '/api/me') {
       return send(res, 200, { id: u.id, role: u.role, dept: '', email: u.login, login: u.login, name: u.name, company: u.company, pages: ROLE_PAGES[u.role] || ROLE_PAGES.member,
-        ask: false, fix: false, risk: false, auto: false, sop: false, data_version: DATA.version, mode: 'platform', permissions: u.permissions,
+        ask: aiOn('ask') && canUse(u, 'ask'), fix: aiOn('fix') && canUse(u, 'fix'), risk: aiOn('risk'), auto: false, sop: aiOn('sop'), data_version: DATA.version, mode: 'platform', permissions: u.permissions,
         links: links ? links.status() : { identity: false, master_data: false } });
     }
     if (p === '/api/password' && m === 'POST') throw new HttpErr(404, 'Passwords are managed in Medhanta.');
@@ -722,9 +873,9 @@ export function createApp(deps) {
     // audits
     if (p === '/api/audits' && m === 'GET') {
       const rows = (await sql`select id, name, site, auditor, audit_date, status, withdrawn_reason, template_name, config, answers, flow, updated from audits order by updated desc`)
-        .filter((r) => mineAudit(u, r.flow, r.answers));
+        .filter((r) => mineAudit(u, r.flow, r.answers, r.status));
       return send(res, 200, rows.map((r0) => {
-        const { config: cfg, answers: ans, flow, ...r } = row(r0); r.id = Number(r.id);
+        const { config: cfg, answers: ans, flow, ...r } = row(r0); r.id = Number(r.id); r.site = siteOf(r.site);
         const st = stats(cfg, ans);
         if (!flow) return { ...r, ...st, mode: modeOf(cfg), flow: false };
         const open = r.status === 'open';
@@ -732,11 +883,12 @@ export function createApp(deps) {
           const areas = [...new Set(auditLines(DATA, cfg).map((l) => l.area))];
           const own = u.role === 'member' ? ownKeys(u, flow, ans, cfg, open) : null;
           return { ...r, mode: modeOf(cfg), flow: true, mine: myWork(cfg, ans, flow, r.status, u), lead_is_me: flow.lead === u.id,
-            ...(own ? { own_total: own.size, own_done: [...own].filter((k) => ans[k]?.a).length } : {}),
+            ...(own ? { own_total: own.size, own_done: [...own].filter((k) => ans[k]?.a).length, own_states: [...own].reduce((o, k) => { const x = stateOf(ans[k]) || 'open'; o[x] = (o[x] || 0) + 1; return o; }, {}) } : {}),
             ...(u.role === 'lead' ? { areas_total: areas.length, areas_assigned: areas.filter((ar) => flow.areas?.[ar]?.answerer).length } : {}) };
         }
         const lines = auditLines(DATA, cfg); const fs2 = flowStats(lines, ans); const areas = [...new Set(lines.map((l) => l.area))];
-        if (u.role === 'qa' && r.status !== 'closed') return { ...r, total: st.total, done: st.done, mode: modeOf(cfg), flow: true, fs: fs2, hod_view: true, mine: myWork(cfg, ans, flow, r.status, u), lead_is_me: flow.lead === u.id,
+        // withdrawn = like closed: the HoD sees the content (lead 10 Dec)
+        if (u.role === 'qa' && r.status === 'open') return { ...r, total: st.total, done: st.done, mode: modeOf(cfg), flow: true, fs: fs2, hod_view: true, mine: myWork(cfg, ans, flow, r.status, u), lead_is_me: flow.lead === u.id,
           areas_total: areas.length, areas_assigned: areas.filter((ar) => flow.areas?.[ar]?.answerer).length, ready: fs2.reverified === lines.length };
         return { ...r, ...st, mode: modeOf(cfg), flow: true, fs: fs2, mine: myWork(cfg, ans, flow, r.status, u), lead_is_me: flow.lead === u.id,
           areas_total: areas.length, areas_assigned: areas.filter((ar) => flow.areas?.[ar]?.answerer).length, ready: open && fs2.reverified === lines.length };
@@ -774,9 +926,9 @@ export function createApp(deps) {
       const load = async (db, lock) => {
         const [r] = lock ? await db`select * from audits where id = ${id} for update` : await db`select * from audits where id = ${id}`;
         if (!r) throw new HttpErr(404, 'Audit not found');
-        const a = { ...row(r), id: Number(r.id), template_id: r.template_id == null ? null : Number(r.template_id), answers: r.answers || {}, header: r.header || {} };
+        const a = { ...row(r), site: siteOf(r.site), id: Number(r.id), template_id: r.template_id == null ? null : Number(r.template_id), answers: r.answers || {}, header: r.header || {} };
         // need to know (ACL 9 Dec): one-person audits = HoD only; internal audits = the people on them (mineAudit)
-        if (!(a.flow ? mineAudit(u, a.flow, a.answers) : u.role === 'qa')) throw new HttpErr(404, 'Audit not found');
+        if (!(a.flow ? mineAudit(u, a.flow, a.answers, a.status) : u.role === 'qa')) throw new HttpErr(404, 'Audit not found');
         return a;
       };
       let out;
@@ -790,10 +942,37 @@ export function createApp(deps) {
       }
       return typeof out === 'function' ? out(res) : send(res, 200, out);
     }
-    // AI pages: not switched on on the platform (round 2 / 3)
-    if (p === '/api/ask' && m === 'POST') return send(res, 200, { v: 1, status: 'unavailable', message: 'Ask is not switched on.' });
-    if (p === '/api/fix' && m === 'POST') return send(res, 200, { status: 'unavailable', message: 'Fix advice is not switched on.' });
-    if (p === '/api/sop' && m === 'POST') return send(res, 200, { status: 'unavailable', message: 'The SOP finder is not switched on.' });
+    // AI pages (round 2): each off unless switched on (src/ai.js); the role rule is PAGE_API above (Ask: HoD, audit team,
+    // final approver; fix advice: HoD, audit team; the old SOP finder route: HoD only)
+    if (p === '/api/ask' && m === 'POST') {
+      if (!aiOn('ask')) return send(res, 200, { v: 1, status: 'unavailable', message: 'Ask is not switched on.' });
+      const b = await readBody(req, 20_000); const q = str(b.question, 500);
+      if (q.length < 3) throw new HttpErr(400, 'Question too short');
+      await aiGate('ask', u);
+      const r = await aiPost(AI, '/ask', { question: q, market: (Array.isArray(b.market) ? b.market : []).filter((x) => x in MARKETS),
+        plants: (Array.isArray(b.plants) ? b.plants : []).filter((k) => PLANTS.has(k)), audience: AUDS.has(b.audience) ? b.audience : undefined }, 90_000);
+      await aiRecord('ask', u, r); const { meta, ...shown } = r; return send(res, 200, shown);
+    }
+    if (p === '/api/fix' && m === 'POST') { // fix advice: minutes long, job + poll
+      if (!aiOn('fix')) return send(res, 200, { status: 'unavailable', message: 'Fix advice is not switched on.' });
+      const b = await readBody(req, 20_000); const obs = str(b.observation, 3000);
+      if (obs.length < 20) throw new HttpErr(400, 'Please describe the observation (at least a sentence).');
+      await aiGate('fix', u);
+      const plant = (Array.isArray(b.plants) ? b.plants : []).filter((k) => typeof k === 'string' && PLANTS.has(k) && k !== 'all').map((k) => String(DATA.plant_types[k]).split(' (')[0]).join(', ');
+      return send(res, 200, aiStart('fix', u, {}, () => aiPost(AI, '/fix', { observation: obs, plant }, 15 * 60_000)));
+    }
+    if (p === '/api/sop' && m === 'POST') { // the old SOP finder (no screen since 9 Dec): an audit point or typed text
+      if (!aiOn('sop')) return send(res, 200, { status: 'unavailable', message: 'The SOP finder is not switched on.' });
+      const b = await readBody(req, 20_000); const obs = str(b.observation, 3000);
+      if (obs.length < 20) throw new HttpErr(400, 'Please describe the observation (at least a sentence).');
+      const pt = b.point ? POINT.get('P:' + str(b.point, 40)) : null;
+      if (b.point && !pt) throw new HttpErr(400, 'Unknown audit point.');
+      const question = pt ? pt.question : str(b.question, 1000);
+      if (question.length < 10) throw new HttpErr(400, 'Please pick an audit point or type what was checked.');
+      return send(res, 200, await sopJobFor(u, pt, question, obs, {}, () => {}));
+    }
+    mm = p.match(/^\/api\/(risk|sop|fix)\/([0-9a-f]{24})$/);
+    if (mm && m === 'GET') return send(res, 200, aiShown(aiJob(mm[1], u, mm[2])));
     throw new HttpErr(404, 'Not found');
   }
 

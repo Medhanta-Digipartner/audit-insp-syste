@@ -13,7 +13,7 @@ const { auditLines } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
 const P = await startPlatform('acl-'); const db = P.auditSu;
 const U = {}; const C = {};
-for (const [k, role] of [['hod', 'qa'], ['lead', 'lead'], ['lead2', 'lead'], ['m1', 'member'], ['m2', 'member'], ['m3', 'member'], ['m3x', 'member'], ['m3y', 'member'], ['mx', 'member'], ['ap', 'approver']]) {
+for (const [k, role] of [['hod', 'qa'], ['lead', 'lead'], ['lead2', 'lead'], ['m1', 'member'], ['m2', 'member'], ['m3', 'member'], ['m3x', 'member'], ['m3y', 'member'], ['mx', 'member'], ['ap', 'approver'], ['vw', 'viewer']]) {
   const b = await P.person(k, role); U[k] = b.sub; C[k] = P.as(b);
 }
 test.after(() => P.close());
@@ -42,7 +42,7 @@ test('ACL matrix: role x audit route (need to know)', async () => {
   const member = (own) => ({ ...all(403), '': 200, '/trail': 200, [`/files/${f1}`]: own ? 200 : 404, [`/files/${f3}`]: 404 });
   // owner 10 Dec: the HoD sees no points of an OPEN audit (no answers, files, exports, print, trail); Assistant runs + closing readiness stay
   const hodOpen = { ...all(200), '/trail': 403, '/export.xlsx': 403, '/export.pdf': 403, [`/files/${f1}`]: 403, [`/files/${f3}`]: 403 };
-  const E = { hod: hodOpen, ap: all(200), lead: { ...all(403), '': 200 }, lead2: all(404), m1: member(true), m2: member(true), mx: all(404) };
+  const E = { hod: hodOpen, ap: all(200), lead: { ...all(403), '': 200 }, lead2: all(404), m1: member(true), m2: member(true), mx: all(404), vw: all(404) };
   const bad = [];
   for (const [who, exp] of Object.entries(E)) for (const [sub, m] of Object.entries(R)) {
     const r = await C[who](m, `/api/audits/${aid}${sub}`); if (r.status !== exp[sub]) bad.push(`${who} ${m} ${sub || '/'}: ${r.status} (want ${exp[sub]})`);
@@ -82,7 +82,21 @@ test('ACL matrix: role x audit route (need to know)', async () => {
   const gc = (await H('GET', '/api/audits/' + aid)).j; assert.ok(!gc.hod_view); assert.ok(gc.answers[k1] && gc.answers[k3]);
   const cc = (await H('GET', `/api/audits/${aid}/closing`)).j; assert.ok(cc.counts && Array.isArray(cc.not_met));
   assert.equal((await H('GET', '/api/audits')).j.find((x) => x.id === aid).yes, 2);
+  // viewer (audit.view, lead 10 Dec): a CLOSED audit's closing summary, report (audit page data), exports and Assistant
+  // reports only; no trail, files or Assistant status; no action at all
+  const VW = { ...all(200), '/trail': 403, '/auto': 403, [`/files/${f1}`]: 403, [`/files/${f3}`]: 403 };
+  const bad3 = []; for (const [sub, m] of Object.entries(R)) { const r = await C.vw(m, `/api/audits/${aid}${sub}`); if (r.status !== VW[sub]) bad3.push(`viewer closed ${sub}: ${r.status} (want ${VW[sub]})`); }
+  assert.deepEqual(bad3, []);
+  const gv = (await C.vw('GET', '/api/audits/' + aid)).j; assert.ok(gv.viewer); assert.deepEqual(gv.files, []);
+  for (const [sub, body] of [['/line', { key: k1, action: 'verify' }], ['/reopen', { reason: 'x' }], ['/close', {}], ['/assign', {}], ['/risk', { key: k1 }], ['/sop', { key: k1 }], ['/auto', {}]])
+    assert.equal((await C.vw('POST', `/api/audits/${aid}${sub}`, body)).status, 403, 'viewer POST ' + sub);
+  assert.equal((await C.vw('DELETE', '/api/audits/' + aid, { reason: 'x' })).status, 403);
+  assert.deepEqual((await C.vw('GET', '/api/audits')).j.map((x) => x.id), [aid], 'closed audits only');
+  const mv = (await C.vw('GET', '/api/me')).j; assert.equal(mv.role, 'viewer'); assert.deepEqual(mv.pages, ['home', 'account']);
+  for (const p2 of ['/api/templates', '/api/team']) assert.equal((await C.vw('GET', p2)).status, 403, 'viewer ' + p2);
   assert.equal((await H('POST', `/api/audits/${aid}/reopen`, { reason: 'ACL test' })).status, 200, 'the HoD keeps re-open of a closed audit');
+  assert.equal((await C.vw('GET', '/api/audits/' + aid)).status, 404, 'open again: nothing for the viewer');
+  assert.ok(!(await C.vw('GET', '/api/audits')).j.some((x) => x.id === aid));
   assert.ok((await H('GET', '/api/audits/' + aid)).j.hod_view, 're-opened: points hidden again');
   // an OPEN verifier slot (lead 9 Dec): only the team of THAT area may use it; m1 (A1 only) neither sees nor verifies k3
   await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { [A1]: { answerer: U.m1, verifier: U.m2 }, [A2]: { answerer: U.m3 } } });
@@ -101,7 +115,7 @@ test('ACL matrix: role x audit route (need to know)', async () => {
   assert.ok((await C.lead('GET', '/api/team')).j.people.every((x) => x.login === undefined)); assert.ok((await H('GET', '/api/team')).j.people.every((x) => x.login));
   // old one-person audit (flow = null): HoD only; DELETE = withdraw with a reason (MED-11), kept with a trail entry
   const oid = (await H('POST', '/api/audits', { template_id: tid, name: 'Old' })).j.id;
-  for (const who of ['lead', 'm1', 'ap', 'mx']) for (const [m, sub] of [['GET', ''], ['PUT', ''], ['GET', '/export.xlsx'], ['GET', '/export.pdf'], ['DELETE', '']])
+  for (const who of ['lead', 'm1', 'ap', 'mx', 'vw']) for (const [m, sub] of [['GET', ''], ['PUT', ''], ['GET', '/export.xlsx'], ['GET', '/export.pdf'], ['DELETE', '']])
     assert.equal((await C[who](m, `/api/audits/${oid}${sub}`, m === 'PUT' ? { answers: {}, status: 'closed' } : m === 'DELETE' ? { reason: 'x' } : undefined)).status, 404, `${who} ${m} old${sub}`);
   assert.equal((await H('GET', '/api/audits/' + oid)).status, 200); assert.equal((await H('PUT', '/api/audits/' + oid, { answers: {} })).status, 200);
   assert.equal((await H('DELETE', '/api/audits/' + oid)).status, 400, 'a reason is required');

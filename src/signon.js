@@ -9,6 +9,7 @@ export const PERMISSIONS = {
   'audit.audit.perform': 'Audit team: answer the audit points assigned to him (auditor)',
   'audit.audit.verify': 'Audit team: verify and re-verify audit points (verifier, re-verifier)',
   'audit.audit.close': 'Final approver: approve or reject the closure of audits',
+  'audit.view': 'View closed audits',
 };
 export const CODES = Object.keys(PERMISSIONS);
 // Only this product's known codes count; anything else in the claim is ignored.

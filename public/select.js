@@ -120,12 +120,14 @@ export const STATES = { '': 'Not answered', answered: 'Answered – to verify', 
 // sees NO point content. 'member' = audit team member: auditor / verifier / re-verifier (per audit, by assignment).
 // 'approver' = final approver (HoD designee): closing summary, approves / rejects the closure.
 export const ROLES = { qa: 'HoD / senior management (templates, starts audits, re-opens audits)', lead: 'Lead auditor (assigns people; sees no point content)',
-  member: 'Audit team member (auditor, verifier, re-verifier)', approver: 'Final approver (approves and closes audits)' };
+  member: 'Audit team member (auditor, verifier, re-verifier)', approver: 'Final approver (approves and closes audits)',
+  viewer: 'Viewer (closed audits: closing summary, report, exports; read only)' };
 // Platform (round 1, 10 Dec 2026): rights come ONLY from core's permissions claim. Each role is a permission code (the
 // audit team has two: auditor = perform, verifier / re-verifier = verify). One person = one role: when core grants
 // codes of several roles, the first role in ROLE_ORDER wins (HoD, final approver, lead auditor, audit team).
-export const ROLE_CODES = { qa: ['audit.template.setup'], approver: ['audit.audit.close'], lead: ['audit.template.finalise'], member: ['audit.audit.perform', 'audit.audit.verify'] };
-export const ROLE_ORDER = ['qa', 'approver', 'lead', 'member'];
+// viewer (lead 10 Dec, release report 1.28.46): audit.view, read only, the CLOSED audits only; lowest in the order.
+export const ROLE_CODES = { qa: ['audit.template.setup'], approver: ['audit.audit.close'], lead: ['audit.template.finalise'], member: ['audit.audit.perform', 'audit.audit.verify'], viewer: ['audit.view'] };
+export const ROLE_ORDER = ['qa', 'approver', 'lead', 'member', 'viewer'];
 export const roleOf = (codes) => ROLE_ORDER.find((r) => ROLE_CODES[r].some((c) => (codes || []).includes(c))) || null;
 export const canSeeContent = (user) => user?.role !== 'lead';
 // Pages per role (owner 9 Dec, live click-through): ONE rule for the menu, the browser router and the server.
@@ -138,6 +140,7 @@ export const ROLE_PAGES = {
   lead: ['home', 'templates', 'team', 'account'],
   member: ['home', 'definitions', 'item', 'ask', 'fix', 'account'],
   approver: ['home', 'definitions', 'item', 'ask', 'account'],
+  viewer: ['home', 'account'],
 };
 export const canUse = (user, page) => (ROLE_PAGES[user?.role] || ROLE_PAGES.member).includes(page);
 export const canAssign = (user, flow) => user?.role === 'qa' || (user?.role === 'lead' && !!flow && flow.lead === user.id);
@@ -176,15 +179,17 @@ export function assigneeOf(flow, line, lines) {
 // empty slot is for the area team (areaTeam); the auditor never verifies; the re-verifier is neither auditor nor verifier.
 // Uses who really answered / verified (stored answers) once that happened; re-verified points and points without an
 // auditor yet are not flagged. Returns [{ area, verify: [keys], reverify: [keys] }] for the areas with a gap.
-export function assignGaps(flow, lines, answers = {}) {
-  const out = new Map();
+// verifiers (platform, lead 10 Dec): the ids of the people who hold the verify right (audit.audit.verify) now; only they
+// count as someone who can verify / re-verify (an assigned verifier without it is a gap too). null = not known: no filter.
+export function assignGaps(flow, lines, answers = {}, verifiers = null) {
+  const out = new Map(); const can = (id) => !verifiers || verifiers.has(id);
   for (const l of lines) {
     const v = answers[l.key] || {}; const st = stateOf(v); if (st === 'reverified') continue;
     const g = assigneeOf(flow, l, lines); const by = ['answered', 'verified'].includes(st) ? v.ans?.id : g.answerer; if (!by) continue;
-    const team = [...new Set(g.team)]; let noV = false, noR = false; let ver = st === 'verified' ? v.ver?.id : g.verifier;
-    if (!ver) { if (!team.some((t) => t !== by && t !== g.reverifier)) noV = true; } else if (ver === by) noV = true;
+    const team = [...new Set(g.team)].filter(can); let noV = false, noR = false; let ver = st === 'verified' ? v.ver?.id : g.verifier;
+    if (!ver) { if (!team.some((t) => t !== by && t !== g.reverifier)) noV = true; } else if (ver === by || (st !== 'verified' && !can(ver))) noV = true;
     if (!noV) {
-      if (g.reverifier) noR = g.reverifier === by || g.reverifier === ver;
+      if (g.reverifier) noR = g.reverifier === by || g.reverifier === ver || !can(g.reverifier);
       else if (ver) noR = !team.some((t) => t !== by && t !== ver);
       else noR = team.filter((t) => t !== by).length < 2; // one of them verifies, another one re-verifies
     }

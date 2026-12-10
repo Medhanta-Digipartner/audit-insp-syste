@@ -189,7 +189,7 @@ export async function viewAssistant(id) {
       h('td', {}, r.status === 'running' ? h('span', { class: 'muted small' }, 'running…') : h('a', { class: 'btn sm', href: `#/run/${id}/${r.id}` }, 'Open report')))));
   add($app().replaceChildren() || $app(), h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')),
     h('h1', {}, 'Audit Assistant: ', a.name), aiNote(),
-    qa() && a.status !== 'closed' && modeOf(a.config) === 'points' ? autoPanel(id, () => viewAssistant(id)) : null,
+    qa() && a.status === 'open' && modeOf(a.config) === 'points' ? autoPanel(id, () => viewAssistant(id)) : null,
     h('div', { class: 'panel' }, h('h3', {}, 'Reports (runs of this audit)'), runs.length ? h('div', { class: 'rep tbl' }, tb) : h('p', { class: 'small muted' }, 'No run yet.')),
     productsPanel(pr.products));
 }
@@ -275,9 +275,11 @@ export async function viewFlowAudit(a) {
   // only audit team members are picked (ACL test 9 Dec); people already in a slot stay listed so saving keeps them
   const inSlot = new Set([...Object.values(flow.areas || {}).flatMap((e) => [e.answerer, e.verifier, e.reverifier]), ...Object.values(flow.lines || {}).map((e) => e.answerer)]);
   const doers = people.filter((p) => p.role === 'member' || inSlot.has(p.id));
+  // gap warning (lead 10 Dec): only people holding the verify right count (the server sends codes to whoever assigns)
+  const VER = a.people_off ? null : new Set(people.filter((p) => (p.codes || []).includes('audit.audit.verify')).map((p) => p.id));
   const full = ME.role === 'qa' || ME.role === 'approver'; // exports, print, closing, Audit Assistant: HoD + final approver
   const files = a.files || [];
-  const open = () => a.status !== 'closed';
+  const open = () => a.status === 'open'; // withdrawn = like closed (lead 10 Dec)
   // a member gets ONLY his own points from the server (own_keys, ACL 9 Dec): the page, the filters and the counts use just those
   const own = a.member_view ? new Set(a.own_keys || []) : null;
   const lines = auditLines(DATA, cfg).filter((l) => !own || own.has(l.key)); const LINE = new Map(lines.map((l) => [l.key, l]));
@@ -483,7 +485,7 @@ export async function viewFlowAudit(a) {
         for (const l of ls) { const asg = assigneeOf(flow, l);
           const s = h('select', { class: 'small', onchange: async () => {
             const lines2 = { ...(flow.lines || {}) }; if (s.value) lines2[l.key] = { ...(lines2[l.key] || {}), answerer: s.value }; else delete lines2[l.key];
-            if (!gapOk(assignGaps({ ...flow, lines: lines2 }, lines, answers))) { s.value = flow.lines?.[l.key]?.answerer || ''; return; }
+            if (!gapOk(assignGaps({ ...flow, lines: lines2 }, lines, answers, VER))) { s.value = flow.lines?.[l.key]?.answerer || ''; return; }
             try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: flow.areas, lines: lines2 }); flow = r.flow; showGaps(r.gaps); } catch (x) { alert(x.message); s.value = flow.lines?.[l.key]?.answerer || ''; }
           } }, personOpts(doers.filter((p) => p.id !== asg.verifier && p.id !== asg.reverifier), flow.lines?.[l.key]?.answerer, 'area default'));
           body.append(h('div', { class: 'li' }, h('div', { class: 'small', style: 'flex:1' }, lineTitle(l)), s)); } });
@@ -506,7 +508,7 @@ export async function viewFlowAudit(a) {
     const tb = h('table', { class: 'asg' }, h('tr', {}, ['Area', '# of check points', 'Auditor', 'Auditor dept', 'Verifier', 'Verifier dept', 'Re-verifier', 'Re-verifier dept'].map((x) => h('th', {}, x))));
     const warn = {}; // red line under an area that cannot be verified / re-verified (same rule code as the server: assignGaps)
     const draft = () => ({ ...flow, areas: Object.fromEntries(Object.entries(sel).map(([ar, s]) => [ar, Object.fromEntries(Object.entries(s).map(([k, x]) => [k, ['answerer', 'verifier', 'reverifier'].includes(k) ? (x.value || null) : x.value]))])) });
-    const recheck = () => { const g = new Map(assignGaps(draft(), lines, answers).map((x) => [x.area, x]));
+    const recheck = () => { const g = new Map(assignGaps(draft(), lines, answers, VER).map((x) => [x.area, x]));
       for (const ar of areas) { const x = g.get(ar); warn[ar].hidden = !x; warn[ar].firstChild.textContent = x ? gapText(x) : ''; } return [...g.values()]; };
     for (const ar of areas) {
       const e = flow.areas?.[ar] || {}; const dept = deptSel(e.dept), vdept = deptSel(e.vdept), rdept = deptSel(e.rdept);
@@ -573,7 +575,7 @@ export async function viewFlowAudit(a) {
     return;
   }
   const closeBox = h('div');
-  const reopenBtn = qa() && !open() ? h('button', { class: 'btn sm', onclick: () => {
+  const reopenBtn = qa() && a.status === 'closed' ? h('button', { class: 'btn sm', onclick: () => {
     const why = h('input', { type: 'text', placeholder: 'Why is it re-opened? (required)', style: 'flex:1;min-width:240px' });
     const err = h('span', { class: 'err small' });
     closeBox.replaceChildren(h('div', { class: 'panel reasonbox' }, why, h('button', { class: 'btn sm pri', onclick: async () => {
@@ -653,7 +655,7 @@ export async function viewClosing(id) {
     sign(x.ver, 'Verifier'), sign(x.rev, 'Re-verifier')));
   const err = h('span', { class: 'err small' }); const comment = h('input', { type: 'text', class: 'note', placeholder: 'Comment (optional to approve, required to reject)', style: 'flex:1;min-width:240px' });
   const act = async (decision) => { err.textContent = ''; try { await call('POST', `/api/audits/${id}/close`, { decision, comment: comment.value }); viewClosing(id); } catch (x) { err.textContent = x.message; } };
-  const approve = canClose(ME) && a.status !== 'closed' ? h('div', { class: 'panel' }, h('h3', {}, 'Final approval'),
+  const approve = canClose(ME) && a.status === 'open' ? h('div', { class: 'panel' }, h('h3', {}, 'Final approval'),
     h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified). You can approve and close the audit.' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). Approval is possible when every point is decided.`),
     h('div', { class: 'row' }, comment, h('button', { class: 'btn pri sm', disabled: !c.ready, onclick: () => act('approve') }, 'Approve and close'), h('button', { class: 'btn sm danger', onclick: () => act('reject') }, 'Reject'), err)) : null;
   add($app().replaceChildren() || $app(), h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit'), h('button', { class: 'btn sm', onclick: () => window.print() }, 'Print')),
@@ -668,12 +670,12 @@ export async function viewClosing(id) {
 // ---------- team page (platform) ----------
 // People, logins and rights are core's (Medhanta): the list is read live from identity (employee_v1 + the audit rights in
 // permission_grant_v1) and shows each person's role. The HoD keeps the department list used in the assignment.
-const CODE_LABEL = { 'audit.template.setup': 'HoD', 'audit.template.finalise': 'lead auditor', 'audit.audit.perform': 'auditor', 'audit.audit.verify': 'verifier / re-verifier', 'audit.audit.close': 'final approver' };
+const CODE_LABEL = { 'audit.template.setup': 'HoD', 'audit.template.finalise': 'lead auditor', 'audit.audit.perform': 'auditor', 'audit.audit.verify': 'verifier / re-verifier', 'audit.audit.close': 'final approver', 'audit.view': 'viewer (closed audits)' };
 export async function viewTeam() {
   const T = await team(); const isQa = qa(); const out = h('div');
   const pt = h('table', { class: 'asg' }, h('tr', {}, ['Name', isQa ? 'Login' : null, 'Role', 'Rights in Medhanta'].map((x) => x && h('th', {}, x))));
   for (const p of T.people) pt.append(h('tr', {}, h('td', {}, p.name), isQa ? h('td', {}, p.login) : null, h('td', {}, ROLES[p.role] || p.role || '—'),
-    h('td', { class: 'small' }, (p.codes || []).map((c) => CODE_LABEL[c] || c).join(', '))));
+    h('td', { class: 'small' }, (p.codes || []).map((c) => CODE_LABEL[c] || c).join(', '), p.role_note ? h('div', { class: 'err' }, p.role_note) : null)));
   add(out, h('div', { class: 'panel' }, h('h3', {}, 'People'), T.people_off ? h('p', { class: 'err' }, T.people_off) : null,
     T.people.length ? h('div', { class: 'tbl' }, pt) : h('p', { class: 'small muted' }, 'Nobody has a Medhanta CLEAR right yet.'),
     h('p', { class: 'small muted' }, 'People, logins and rights are managed in Medhanta. Ask your administrator to add someone or change a right. Site: ', (T.sites || []).join(', '))));

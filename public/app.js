@@ -66,7 +66,9 @@ async function route() {
   const PAGE = { template: 'templates', definitions: 'definitions', item: 'item', ask: 'ask', fix: 'fix', team: 'team', account: 'account' };
   // need to know (ACL test 9 Dec): print, closing and Audit Assistant pages = HoD + final approver; a lead auditor makes no new
   // templates (his are on his home). The page is cleared before any redirect so old content never flashes.
-  const full = ME && (ME.role === 'qa' || ME.role === 'approver');
+  const full = ME && (ME.role === 'qa' || ME.role === 'approver' || ME.role === 'viewer');
+  // viewer (audit.view, lead 10 Dec): closed audits only, through the closing summary, the report (print) and exports
+  if (ME?.role === 'viewer' && ['audit', 'trail'].includes(view) && id) { $app.replaceChildren(); location.hash = '#/closing/' + id; return; }
   const away = ME && ((PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full));
   if (away) { $app.replaceChildren(); location.hash = ['closing', 'assistant', 'run', 'print'].includes(view) && id && ME.role !== 'lead' ? '#/audit/' + id : '#/'; return; }
   drawNav(view); licNoted = false;
@@ -184,22 +186,30 @@ async function viewMyWork() {
     h('div', {}, h('div', { class: 'ctitle' }, t.name, ' ', h('span', { class: 'badge ' + (t.status === 'final' ? 'co' : 'info') }, t.status === 'final' ? 'Finalised' : 'Set the points')),
       h('div', { class: 'small muted' }, [t.site, `${t.points_removed} removed · ${t.company_points} company points`].filter(Boolean).join(' · '))),
     h('div', { class: 'row' }, h('a', { class: 'btn sm pri', href: '#/template/' + t.id }, t.status === 'final' ? 'View' : 'Open and set points')))))) : '';
-  if (role === 'lead') rows = audits.filter((a) => a.status !== 'closed');
-  else if (role === 'approver') rows = audits.filter((a) => a.status !== 'closed').sort((x, y) => (y.ready ? 1 : 0) - (x.ready ? 1 : 0));
-  else rows = audits.filter((a) => a.mine && a.mine.answer + a.mine.verify + a.mine.reverify > 0);
+  if (role === 'viewer') rows = audits.filter((a) => a.status === 'closed'); // read only: closed audits (the server lists only these)
+  else if (role === 'lead') rows = audits.filter((a) => a.status === 'open'); // withdrawn = like closed (lead 10 Dec)
+  else if (role === 'approver') rows = audits.filter((a) => a.status === 'open').sort((x, y) => (y.ready ? 1 : 0) - (x.ready ? 1 : 0));
+  // audit team (lead 10 Dec): his open audits stay listed when all his points are done ("Done: waiting for verify"); work first
+  else { const todo = (a) => (a.mine ? a.mine.answer + a.mine.verify + a.mine.reverify : 0);
+    rows = audits.filter((a) => a.status === 'open' && (todo(a) > 0 || a.own_total > 0)).sort((x, y) => (todo(y) ? 1 : 0) - (todo(x) ? 1 : 0)); }
+  const doneText = (s = {}) => ['Done: nothing waiting for you', s.answered && `${s.answered} waiting for verify`, s.verified && `${s.verified} waiting for re-verify`, s.returned && `${s.returned} sent back`, s.reverified && `${s.reverified} re-verified`].filter(Boolean).join(' · ');
   for (const a of rows) {
-    const info = role === 'lead' ? `${a.areas_assigned} of ${a.areas_total} areas assigned`
+    const info = role === 'viewer' ? `Closed · ${a.total} points · not met: ${a.no + a.partial + a.cond}`
+      : role === 'lead' ? `${a.areas_assigned} of ${a.areas_total} areas assigned`
       : role === 'approver' ? `${a.fs.reverified} of ${a.total} points decided (re-verified)`
+      : a.mine.answer + a.mine.verify + a.mine.reverify === 0 ? doneText(a.own_states)
       : [...(a.own_total != null ? [`${a.own_done} of ${a.own_total} of your points answered`] : []), ...[[a.mine.answer, 'to answer (auditor)'], [a.mine.verify, 'to verify'], [a.mine.reverify, 'to re-verify']].filter(([n]) => n).map(([n, x]) => `${n} ${x}`)].join(' · ');
-    const btn = role === 'lead' ? h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Assign people')
+    const btn = role === 'viewer' ? [h('a', { class: 'btn sm pri', href: '#/closing/' + a.id }, 'Closing summary'), h('a', { class: 'btn sm', href: '#/print/' + a.id }, 'Report'),
+        h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.xlsx` }, 'Excel'), h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.pdf` }, 'PDF')]
+      : role === 'lead' ? h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Assign people')
       : role === 'approver' ? h('a', { class: 'btn sm pri', href: '#/closing/' + a.id }, a.ready ? 'Review and close' : 'Closing summary')
       : h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Open my points');
     list.append(h('div', { class: 'li' }, h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', a.ready ? h('span', { class: 'badge co' }, 'Ready for closing') : null),
       h('div', { class: 'small muted' }, [a.site, a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date].filter(Boolean).join(' · ')), h('div', { class: 'small mywork' }, info)), h('div', { class: 'row' }, btn)));
   }
-  if (!rows.length) list.append(h('p', { class: 'muted' }, role === 'lead' ? 'No open audit has you as lead auditor.' : role === 'approver' ? 'No open internal audit.' : 'Nothing is waiting for you right now.'));
-  const title = { lead: 'My audits (lead auditor)', approver: 'Audits to close' }[role] || 'My work';
-  const hint = { lead: 'Set the points of the templates handed to you and finalise them; then assign the auditor, verifier and re-verifier (and departments) by area or by single point.', approver: 'Review the closing summary and approve or reject the closure when every point is decided.' }[role]
+  if (!rows.length) list.append(h('p', { class: 'muted' }, role === 'viewer' ? 'No closed audit yet.' : role === 'lead' ? 'No open audit has you as lead auditor.' : role === 'approver' ? 'No open internal audit.' : 'Nothing is waiting for you right now.'));
+  const title = { lead: 'My audits (lead auditor)', approver: 'Audits to close', viewer: 'Closed audits' }[role] || 'My work';
+  const hint = { viewer: 'Read only: the closing summary, the report and the exports of closed audits.', lead: 'Set the points of the templates handed to you and finalise them; then assign the auditor, verifier and re-verifier (and departments) by area or by single point.', approver: 'Review the closing summary and approve or reject the closure when every point is decided.' }[role]
     || 'Points assigned to you to answer, and points waiting for your verification or re-verification.';
   $app.replaceChildren(h('h1', {}, title), h('p', { class: 'small muted' }, hint), tlist, h('div', { class: 'panel' }, list));
 }

@@ -1,4 +1,5 @@
-// Reading core (platform PL-07, PL-08): identity's employee_v1 and master_data's room_v1, equipment_v1, product_v1,
+// Reading core (platform PL-07, PL-08): identity's employee_v1 and master_data's room_v1, equipment_v1, product_v1 (and
+// qms document_text_v1 for the SOP finder, round 2),
 // ONLY through the report.*_v1 views, with the product's own login on a second connection pool per provider.
 // No local copy (D-02). A cut link (42501 grant gone, 28000 login off, or no connection) stops the feature with
 // "Connection to <provider> is off. Ask your administrator." and nothing stale is served.
@@ -21,9 +22,10 @@ export const KINDS = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (s) => typeof s === 'string' && UUID.test(s);
 
-export function coreLinks({ identityUrl, masterDataUrl }) {
+export function coreLinks({ identityUrl, masterDataUrl, qmsUrl }) {
   const opt = { max: 3, onnotice: () => {}, connection: { TimeZone: 'UTC' }, connect_timeout: 5 };
-  const pools = { identity: identityUrl ? postgres(identityUrl, opt) : null, 'master data': masterDataUrl ? postgres(masterDataUrl, opt) : null };
+  const pools = { identity: identityUrl ? postgres(identityUrl, opt) : null, 'master data': masterDataUrl ? postgres(masterDataUrl, opt) : null,
+    QMS: qmsUrl ? postgres(qmsUrl, { ...opt, max: 1 }) : null };
   const read = async (provider, q) => {
     try { return await q(pools[provider]); } catch (e) { if (isCut(e)) throw new ConnectionOff(provider); throw e; }
   };
@@ -55,10 +57,17 @@ export function coreLinks({ identityUrl, masterDataUrl }) {
       group by e.id, e.login, e.full_name, e.active order by e.full_name limit 2000`)
       .map((r) => ({ id: r.id, login: r.login, name: r.full_name, active: r.active, codes: r.codes })));
   }
+  // The SOP pool of the SOP finder (round 2, lead 10 Dec): the QMS documents in force, by section (qms
+  // report.document_text_v1, QMS D-33; the manifest's read). One row per section; order as the view's contract says.
+  async function documents() {
+    if (!pools.QMS) return [];
+    return read('QMS', async (sql) => (await sql`select number, revision, title, type, status, effective_date::text, section_no, section_title, section_text,
+        section_position from report.document_text_v1 order by number, filename, section_position limit 50000`).map((r) => ({ ...r })));
+  }
   return {
-    holders,
-    linked: (kind) => !!pools[KINDS[kind].provider],
-    status: () => ({ identity: !!pools.identity, master_data: !!pools['master data'] }),
+    holders, documents,
+    linked: (kind) => !!pools[kind === 'qms' ? 'QMS' : KINDS[kind].provider],
+    status: () => ({ identity: !!pools.identity, master_data: !!pools['master data'], ...(pools.QMS ? { qms: true } : {}) }),
     search: (kind, q) => query(kind, { q }),
     // PL-08 write-time check: the current rows for these ids (also inactive ones, so the caller can refuse them).
     byIds: (kind, ids) => query(kind, { ids, activeOnly: false }),

@@ -3,7 +3,9 @@
 // sign-on through core (OIDC_ISSUER, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI; OIDC_CLIENT_ID default "audit"), PORT 3000
 // on 0.0.0.0; links: IDENTITY_DATABASE_URL (employee_v1 + permission_grant_v1: people and their audit rights),
 // MASTER_DATA_DATABASE_URL (room_v1, equipment_v1, product_v1). SITE_NAME: the site's name shown in audits.
-// No AI (Ask, fix advice, risk suggestions, SOP finder, Audit Assistant runs) in round 1.
+// QMS_DATABASE_URL (document_text_v1: the SOP finder's pool). AI features (round 2): each OFF unless switched on, see
+// src/ai.js (AI_ENGINE_URL, AI_<FEATURE>_ENABLED, AI_<FEATURE>_CAP_USD, AI_ENGINE_TOKEN_FILE, AI_SOP_POOL). The Audit
+// Assistant runs come in round 3.
 // MEDHANTA_SIMULATED=1: a simulated plant whose clock runs on fictional dates; every screen says so.
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +13,7 @@ import { createApp, VERSION } from './src/app.js';
 import { pgStore } from './src/store-pg.js';
 import { oidcSignOn } from './src/signon.js';
 import { coreLinks } from './src/core-links.js';
+import { aiConfig } from './src/ai.js';
 
 const env = process.env;
 const nz = (v) => (v === undefined || v === '' ? undefined : v);
@@ -18,8 +21,8 @@ const nz = (v) => (v === undefined || v === '' ? undefined : v);
 export async function start() {
   if (!nz(env.AUDIT_DATABASE_URL)) throw new Error('AUDIT_DATABASE_URL is required');
   for (const k of ['OIDC_ISSUER', 'OIDC_CLIENT_SECRET', 'OIDC_REDIRECT_URI']) if (!nz(env[k])) throw new Error(`${k} is required`);
-  const links = coreLinks({ identityUrl: nz(env.IDENTITY_DATABASE_URL), masterDataUrl: nz(env.MASTER_DATA_DATABASE_URL) });
-  const deps = { mode: 'platform', store: pgStore(env.AUDIT_DATABASE_URL), links, siteName: nz(env.SITE_NAME),
+  const links = coreLinks({ identityUrl: nz(env.IDENTITY_DATABASE_URL), masterDataUrl: nz(env.MASTER_DATA_DATABASE_URL), qmsUrl: nz(env.QMS_DATABASE_URL) });
+  const deps = { mode: 'platform', store: pgStore(env.AUDIT_DATABASE_URL), links, siteName: nz(env.SITE_NAME), ai: aiConfig(env),
     signOn: oidcSignOn({ issuer: env.OIDC_ISSUER.replace(/\/$/, ''), clientId: nz(env.OIDC_CLIENT_ID) || 'audit', clientSecret: env.OIDC_CLIENT_SECRET, redirectUri: env.OIDC_REDIRECT_URI }),
     cookieSecure: env.COOKIE_SECURE !== 'false', host: nz(env.HOST) || '0.0.0.0', port: Number(env.PORT || 3000) };
   const app = createApp({ ...deps, dataFile: env.WEB_DATA, simulated: env.MEDHANTA_SIMULATED === '1' });

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Platform tests (PL-01, PL-07, PL-08): a throwaway postgres:17 container (tmpfs, removed afterwards), set up like the
 # platform's init.sh (cluster.sql + database.sql per database), the audit migrations applied as audit_owner, stand-ins
-# for identity (employee_v1 + permission_grant_v1) and master_data, then node --test: platform.test.js first (it checks
+# for identity (employee_v1 + permission_grant_v1), master_data and qms (document_text_v1, the SOP finder's pool), then node --test: platform.test.js first (it checks
 # the migrations on the fresh database), then the other test/platform/*.test.js one file at a time (low concurrency: a
 # busy server). PGTEST_ONLY="<file> ..." runs platform.test.js + those files. Never touches any other database.
 set -euo pipefail
@@ -22,9 +22,11 @@ setup() { # db app
 }
 setup identity core_app
 setup master_data core_app
+setup qms qms_app
 setup audit audit_app
 psql_ -d identity -c "set role identity_owner" -f - < test/platform/identity.sql
 psql_ -d master_data -c "set role master_data_owner" -f - < test/platform/master_data.sql
+psql_ -d qms -c "set role qms_owner" -f - < test/platform/qms.sql
 psql_ -d postgres -c "alter role audit_app login password '$APW'"
 export PGTEST_SU="postgres://postgres:$PW@127.0.0.1:$PORT"
 export PGTEST_APP="postgres://audit_app:$APW@127.0.0.1:$PORT"
