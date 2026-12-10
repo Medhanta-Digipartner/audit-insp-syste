@@ -163,6 +163,33 @@ test('a second run reuses the risk suggestions of identical findings (no new AI 
   const rep = (await C.hod('GET', `/api/audits/${aid}/runs/${r.id}`)).j; assert.ok(rep.findings.filter((f) => f.sug).length === 5, 'the report shows the reused suggestions');
 });
 
+test('every point of the audit is in the report: points with no automated check are listed, neutral, in their own tile (round 3c)', async () => {
+  on('demo'); mode('nocard');
+  const id = await newAudit('No cards');
+  assert.equal((await C.hod('POST', `/api/audits/${id}/auto`, period)).status, 200);
+  const r = await untilDone(id); mode('ok');
+  assert.equal(r.status, 'done', r.message); assert.equal(r.drafted, 1, 'a draft only where the engine had a check');
+  assert.deepEqual(r.counts, { 'Not compliant': 1, 'No automated check': 11 });
+  assert.equal(r.findings.length, 12, 'all 12 points of the audit, not 1');
+  const rep = (await C.hod('GET', `/api/audits/${id}/runs/${r.id}`)).j;
+  assert.equal(rep.findings.length, 12); assert.deepEqual(rep.counts, r.counts);
+  const nc = rep.findings.filter((f) => f.status === 'No automated check');
+  assert.equal(nc.length, 11); assert.deepEqual(nc.map((f) => f.key).sort(), lines.slice(1).map((l) => l.key).sort());
+  for (const f of nc) { assert.equal(f.summary, 'No automated check: a person must audit this.'); assert.equal(f.grade, ''); assert.ok(f.point && f.area); }
+  const [{ answers }] = await db`select answers from audits where id = ${id}`;
+  for (const l of lines.slice(1)) assert.equal(answers[l.key]?.auto, undefined, 'no draft on a point with no check');
+  assert.equal((await C.hod('GET', `/api/audits/${id}/runs`)).j[0].counts['No automated check'], 11, 'the run list counts them too');
+  // run Excel: one row per point of the audit
+  const x = await C.hod('GET', `/api/audits/${id}/runs/${r.id}/export.xlsx`); assert.equal(x.status, 200);
+  const ExcelJS = (await import('exceljs')).default; const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await x.arrayBuffer());
+  const ws = wb.getWorksheet('Findings'); const rows = []; ws.eachRow((row, n) => n > 1 && rows.push(row.values));
+  assert.equal(rows.length, 12); assert.equal(rows.filter((v) => v[1] === 'No automated check' && /a person must audit this/.test(v[5])).length, 11);
+  // a run stored before this fix (only the checked points saved) is completed when read
+  await db`update auto_runs set findings = ${db.json(r.findings.filter((f) => f.status !== 'No automated check'))}, counts = ${db.json({ 'Not compliant': 1 })} where id = ${r.id}`;
+  const old = (await C.ap('GET', `/api/audits/${id}/runs/${r.id}`)).j;
+  assert.equal(old.findings.length, 12); assert.equal(old.counts['No automated check'], 11);
+});
+
 test('a long run survives an app restart and a bridge restart (state in the database + BRIDGE_STATE)', async () => {
   const id2 = await newAudit('Long run'); mode('slow');
   assert.equal((await C.hod('POST', `/api/audits/${id2}/auto`, period)).status, 200);

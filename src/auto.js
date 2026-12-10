@@ -18,7 +18,8 @@ import fs from 'node:fs';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const isoDay = (x) => (DAY.test(x || '') && !isNaN(Date.parse(x)) ? x : '');
-export const RUN_ORDER = ['Not compliant', 'Partially compliant', 'Conditionally compliant', 'Needs a person on site', 'Cannot check from data', 'Compliant', 'N/A'];
+export const NO_CHECK = 'No automated check'; // a point of the audit the engine returned nothing for (no card in the card set)
+export const RUN_ORDER = ['Not compliant', 'Partially compliant', 'Conditionally compliant', 'Needs a person on site', 'Cannot check from data', NO_CHECK, 'Compliant', 'N/A'];
 const AUTO_LABEL = { needs_person: 'Needs a person on site', cannot_check: 'Cannot check from data' };
 const SEV_ORDER = ['critical', 'major', 'minor'];
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -73,6 +74,15 @@ export function runFinding(key, l, p, FLOW_SET, GRADES) {
   const status = FLOW_SET.includes(p.answer) ? p.answer : AUTO_LABEL[p.status] || String(p.status); const d = runDetail(p);
   return { key, point: l.point.question, area: l.area, status, grade: GRADES.includes(p.grade) ? p.grade : '', summary: runSentence(status, d), d,
     observation: str(p.observation, 4000), evidence: str(p.evidence_text, 4000), why: str(p.decision_says, 300) };
+}
+// Every point of the audit is in the report (lead 10 Dec, round 3c): the points the engine returned nothing for (no
+// automated check in the card set; in a stopped run also the checks that did not run) are listed as NO_CHECK, a neutral
+// state (not Compliant / Not compliant), in the order of the audit. lines = pointLines(config).
+export function allPoints(list, lines, incomplete = false) {
+  const seen = new Set((list || []).map((f) => f.key)); const out = [...(list || [])];
+  const summary = incomplete ? 'No automated check, or its check did not run before the time limit: a person must audit this.' : 'No automated check: a person must audit this.';
+  for (const [key, l] of lines) if (!seen.has(key)) out.push({ key, point: l.point.question, area: l.area, status: NO_CHECK, grade: '', summary, d: {}, observation: '', evidence: '', why: '' });
+  return out;
 }
 export function runReport(list) {
   const counts = {}; for (const f of list || []) counts[f.status] = (counts[f.status] || 0) + 1;
@@ -194,7 +204,8 @@ export function autoAssistant(ctx) {
       }
       if (changed) await tx`update audits set answers = ${tx.json(answers)}, updated = now(), updated_by = ${u.login || 'audit-assistant'} where id = ${a0.id}`;
       if (inc) await trail(tx, u, a0.id, '', 'Audit Assistant incomplete', '', '', { 'checks not run (time limit)': inc.not_run, of: inc.of });
-      const { counts, findings } = runReport(list);
+      const full = allPoints(list, lines, !!inc); summary[NO_CHECK] = full.length - list.length; if (!summary[NO_CHECK]) delete summary[NO_CHECK];
+      const { counts, findings } = runReport(full);
       await tx`update auto_runs set status = 'risks', card_set = ${run.card_set}, rule_version = ${run.rule_version}, counts = ${tx.json(counts)}, findings = ${tx.json(findings)},
         drafted = ${drafted}, skipped = ${skipped}, message = ${message} where id = ${r.id}`;
     });

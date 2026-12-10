@@ -3,7 +3,7 @@ call, no spend). It proves which installation it was started for: it loads AA_CO
 that file's PGPASSWORD_FILE (as run.py does) and writes to $FAKE_OUT/auto-last.json the connections file, the databases
 and whether the password file could be read (never the password). Mode from $FAKE_OUT/auto-mode:
 ok (default) | slow (0.3 s per point; SIGTERM -> the points done so far, marked incomplete) | fail (status unavailable)
-| garbage (not JSON). Statuses by point order: not_compliant, partial, compliant, needs_person, cannot_check, repeated;
+| garbage (not JSON) | nocard (only the first point has a card: the others get nothing back). Statuses by point order: not_compliant, partial, compliant, needs_person, cannot_check, repeated;
 the same point gives the same finding in every run (a second run reuses the risk suggestion). One extra point that is not in the
 request is always added (the app must drop it)."""
 import json, os, signal, sys, time
@@ -32,7 +32,7 @@ def result(incomplete=False):
 def stop(s, f):
     sys.stdout.write(json.dumps(result(True)) + "\n"); sys.stdout.flush(); os._exit(0)
 signal.signal(signal.SIGTERM, stop)
-pts = list(q["points"]) + ["ZZ-NOT-IN-AUDIT"]
+pts = (list(q["points"])[:1] if mode == "nocard" else list(q["points"])) + ["ZZ-NOT-IN-AUDIT"]
 for i, p in enumerate(pts):
     st, ans, sev = KINDS[i % 5]
     same = i % 5 == 0

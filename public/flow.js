@@ -182,7 +182,8 @@ function productsPanel(list) {
     list.length ? h('div', { class: 'pgrid' }, list.map(card)) : h('p', { class: 'small muted' }, 'No product is connected yet.'));
 }
 const countsText = (c) => RUN_ORDER_UI.filter((k) => c?.[k]).map((k) => `${k} ${c[k]}`).join(' · ');
-const RUN_ORDER_UI = ['Not compliant', 'Partially compliant', 'Conditionally compliant', 'Needs a person on site', 'Cannot check from data', 'Compliant', 'N/A'];
+const NO_CHECK = 'No automated check'; // a point with no check in the card set: a person must audit it (neutral, round 3c)
+const RUN_ORDER_UI = ['Not compliant', 'Partially compliant', 'Conditionally compliant', 'Needs a person on site', 'Cannot check from data', NO_CHECK, 'Compliant', 'N/A'];
 export async function viewAssistant(id) {
   const [a, runs, pr] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/runs`), call('GET', '/api/products')]);
   const tb = h('table', {}, h('tr', {}, ['Started', 'By', 'Period', 'Status', 'Result', ''].map((x) => h('th', {}, x))),
@@ -197,7 +198,7 @@ export async function viewAssistant(id) {
 // Audit Assistant report (owner 9 Dec, section 7): header card, status tiles + chart, one card per point (plain sentence, record
 // chips, AI risk suggestions, "How it was checked" folded), Compliant / cannot-check folded, print + Excel, technical footer.
 // Sections render their cards only when opened (about 800 points per run).
-const TILE = [['Not compliant', 'c-no'], ['Partially compliant', 'c-part'], ['Conditionally compliant', 'c-cond'], ['Needs a person on site', 'c-np'], ['Cannot check from data', 'c-cc'], ['Compliant', 'c-yes'], ['N/A', 'c-na']];
+const TILE = [['Not compliant', 'c-no'], ['Partially compliant', 'c-part'], ['Conditionally compliant', 'c-cond'], ['Needs a person on site', 'c-np'], ['Cannot check from data', 'c-cc'], [NO_CHECK, 'c-nc'], ['Compliant', 'c-yes'], ['N/A', 'c-na']];
 const OPEN_FIRST = new Set(['Not compliant', 'Partially compliant', 'Conditionally compliant']);
 const CRIT = { critical: 'High', major: 'Medium', minor: 'Low' };
 const dayFmt = (d, y = true) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(y ? { year: 'numeric' } : {}), timeZone: 'UTC' });
@@ -229,7 +230,7 @@ function runCard(f, id, period) {
     (d.found || []).length ? h('div', {}, d.found.map((x, i) => h('div', { class: 'fitem' }, d.found.length > 1 || i ? h('div', { class: 'small' }, x.sev ? h('span', { class: 'badge lv-' + CRIT[x.sev] }, CRIT[x.sev]) : null, ' ', x.what, ` (${x.n})`) : null,
       x.rec.length ? recChips(x.rec, x.n) : null))) : null,
     sugBlock(f.sug),
-    f.status === 'Compliant' && !d.checks?.length ? null : how,
+    (f.status === 'Compliant' && !d.checks?.length) || f.status === NO_CHECK ? null : how,
     h('div', { class: 'row noprint' }, h('button', { class: 'btn sm', onclick: () => { sessionStorage.setItem('mac_focus', f.point); location.hash = '#/audit/' + id; } }, 'Open this point in the audit')));
 }
 export async function viewRun(id) {

@@ -20,7 +20,7 @@ import { asPermissions, newVerifier, challengeOf } from './signon.js';
 import { ConnectionOff, KINDS, isUuid } from './core-links.js';
 import { pdfInWorker } from './pdf-worker.js';
 import { aiConfig, aiPost } from './ai.js';
-import { autoAssistant } from './auto.js';
+import { autoAssistant, allPoints, runReport, RUN_ORDER } from './auto.js';
 
 export const PRODUCT = 'Medhanta CLEAR'; // owner 20 Nov 2026; product key stays 'audit'
 
@@ -474,7 +474,6 @@ export function createApp(deps) {
   const FILE_MAX = 20 * 1024 * 1024;
   const filesOf = async (auditId) => (await sql`select id, line_key as key, name, size, added_at as added, added_by, added_by_id from attachments
     where audit_id = ${auditId} and removed_at is null order by id`).map((r) => ({ ...row(r), id: Number(r.id) }));
-  const RUN_ORDER = ['Not compliant', 'Partially compliant', 'Conditionally compliant', 'Needs a person on site', 'Cannot check from data', 'Compliant', 'N/A'];
   const lineTitle = (l) => (l.kind === 'point' ? l.point.question : l.kind === 'company' ? (l.company.title ? l.company.title + ': ' : '') + l.text : l.kind === 'other' ? l.item.ref + ': ' + l.text : `${l.item.ref} (${l.n}): ${l.text}`);
   const pdfReply = (buf, a) => (res) => {
     const fname = (a.name || 'audit').replace(/[^A-Za-z0-9 _.-]/g, '').slice(0, 60) || 'audit';
@@ -638,9 +637,12 @@ export function createApp(deps) {
         const one = (r) => ({ id: Number(r.id), started: iso(r.started), finished: iso(r.finished), by: r.by_name, status: r.status, card_set: r.card_set, rule_version: r.rule_version,
           period: `${day(r.period_from)} to ${day(r.period_to)}`, counts: r.counts || {}, drafted: r.drafted, skipped: r.skipped, risk_done: r.risk_done, message: r.message,
           source: r.source === 'cli' ? 'command line' : 'web', period_from: day(r.period_from), period_to: day(r.period_to) });
-        if (!subId) return (await sql`select * from auto_runs where audit_id = ${a.id} order by id desc`).map(one);
-        const [r] = await sql`select * from auto_runs where id = ${+subId} and audit_id = ${a.id}`; if (!r) throw new HttpErr(404, 'Report not found');
-        const findings = r.findings || [];
+        // every point of the audit, also in runs stored before round 3c (points with no automated check were left out)
+        const lines = new Map(auditLines(DATA, cfg).filter((l) => l.kind === 'point').map((l) => ['P:' + l.point.id, l]));
+        const whole = (r) => (['risks', 'done'].includes(r.status) ? { ...r, ...runReport(allPoints(r.findings || [], lines, /^Not finished/.test(r.message || ''))) } : r);
+        if (!subId) return (await sql`select * from auto_runs where audit_id = ${a.id} order by id desc`).map(whole).map(one);
+        const [r0] = await sql`select * from auto_runs where id = ${+subId} and audit_id = ${a.id}`; if (!r0) throw new HttpErr(404, 'Report not found');
+        const r = whole(r0); const findings = r.findings || [];
         for (const f of findings) { const au = answers[f.key]?.auto; if (au?.sug && au.at >= iso(r.started) && (!r.finished || au.at <= iso(r.finished))) f.sug = au.sug; }
         if (tail) return runXlsx(a, one(r), findings, u);
         return { ...one(r), findings, report: r.report || '', audit: { name: a.name, site: a.site || '', audit_date: a.audit_date || '' } };
