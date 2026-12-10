@@ -4,10 +4,11 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 
 export const PERMISSIONS = {
-  'audit.view': 'See templates, audits and exports',
-  'audit.template.edit': 'Create, edit and delete checklist templates',
-  'audit.audit.perform': 'Start audits and record answers, observations and findings',
-  'audit.audit.close': 'Close, re-open and delete audits',
+  'audit.template.setup': 'HoD: make template shells, start audits, assign areas, re-open audits',
+  'audit.template.finalise': 'Lead auditor: set the points of templates handed to him, finalise them, assign his audits',
+  'audit.audit.perform': 'Audit team: answer the audit points assigned to him (auditor)',
+  'audit.audit.verify': 'Audit team: verify and re-verify audit points (verifier, re-verifier)',
+  'audit.audit.close': 'Final approver: approve or reject the closure of audits',
 };
 export const CODES = Object.keys(PERMISSIONS);
 // Only this product's known codes count; anything else in the claim is ignored.

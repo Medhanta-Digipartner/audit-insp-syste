@@ -1,9 +1,7 @@
-// PostgreSQL store (platform): database "audit" as audit_app. Same interface as store-sqlite.js for templates and
-// audits; sign-on sessions follow the Logbook pattern (core's permissions in the session, renewed every few minutes).
+// PostgreSQL store (platform): database "audit" as audit_app. Sign-on sessions follow the Logbook pattern (core's
+// permissions in the session, renewed every few minutes). Templates and audits: queried in app.js on store.sql.
 import postgres from 'postgres';
 
-const iso = (d) => (d instanceof Date ? d.toISOString() : d);
-const row = (r) => (r ? Object.fromEntries(Object.entries(r).map(([k, v]) => [k, iso(v)])) : r);
 
 export function pgStore(url, { max = 10 } = {}) {
   // Sessions run in UTC so timestamps never depend on the server's zone.
@@ -49,48 +47,6 @@ export function pgStore(url, { max = 10 } = {}) {
       return r.length;
     },
     async pruneSessions(idleMinutes) { await sql`delete from sessions where last_seen_at < now() - make_interval(mins => ${idleMinutes})`; },
-
-    // ----- templates -----
-    async listTemplates(cid) {
-      return (await sql`select id, name, config, data_version, updated, updated_by from templates where company_id = ${cid} order by updated desc`).map(row);
-    },
-    async createTemplate(cid, t) {
-      const [r] = await sql`insert into templates (company_id, name, config, data_version, updated_by) values (${cid}, ${t.name}, ${sql.json(t.config)}, ${t.data_version}, ${t.by}) returning id`;
-      return Number(r.id);
-    },
-    async getTemplate(cid, id) {
-      const [r] = await sql`select * from templates where id = ${id} and company_id = ${cid}`;
-      return row(r);
-    },
-    async updateTemplate(id, t) {
-      await sql`update templates set name = ${t.name}, config = ${sql.json(t.config)}, data_version = ${t.data_version}, updated = now(), updated_by = ${t.by} where id = ${id}`;
-    },
-    async deleteTemplate(id) { await sql`delete from templates where id = ${id}`; },
-
-    // ----- audits -----
-    async listAudits(cid) {
-      return (await sql`select id, name, site, auditor, audit_date, status, template_name, config, answers, updated from audits where company_id = ${cid} order by updated desc`).map(row);
-    },
-    async createAudit(cid, a) {
-      const [r] = await sql`insert into audits (company_id, template_id, template_name, name, site, auditor, audit_date, header, config, data_version, updated_by)
-        values (${cid}, ${a.template_id}, ${a.template_name}, ${a.name}, ${a.site}, ${a.auditor}, ${a.audit_date}, ${sql.json(a.header)}, ${sql.json(a.config)}, ${a.data_version}, ${a.by}) returning id`;
-      return Number(r.id);
-    },
-    async getAudit(cid, id) {
-      const [r] = await sql`select * from audits where id = ${id} and company_id = ${cid}`;
-      return row(r);
-    },
-    async updateAudit(id, a) {
-      const [r] = await sql`update audits set name = ${a.name}, site = ${a.site}, auditor = ${a.auditor}, audit_date = ${a.audit_date}, status = ${a.status},
-        header = ${sql.json(a.header)}, answers = ${sql.json(a.answers)}, updated = now(), updated_by = ${a.by} where id = ${id} returning updated`;
-      return iso(r.updated);
-    },
-    // MED-11: kept with its reason; only an open audit (a closed one is final). Returns false when it was not open.
-    async withdrawAudit(id, { reason, by }) {
-      const r = await sql`update audits set status = 'withdrawn', withdrawn_reason = ${reason}, updated = now(), updated_by = ${by}
-        where id = ${id} and status = 'open' returning id`;
-      return r.length > 0;
-    },
 
     // ----- audit trail (insert-only) -----
     async trail(u, action, objectType, objectId, detail) {

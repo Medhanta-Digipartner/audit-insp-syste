@@ -1,0 +1,688 @@
+// Internal audit flow (owner 29 Nov 2026): audit page for audits with a "flow" object, the audit trail page and the Team page.
+// Platform (round 1, 10 Dec 2026): people are core employees (ids = uuid text); the Team page shows them read-only with
+// the role from their Medhanta rights; the HoD keeps the department list here.
+// QA assigns areas (department, answerer, verifier, re-verifier) and single lines; the assigned person answers (5 statuses,
+// condition, evidence, observation, grade + risk assessment when not met); a second person verifies; a third re-verifies;
+// either can send it back with a reason. The server enforces every rule (select.js flowCan); the page only shows what the
+// same rule allows. All data text goes in via textContent (h()).
+import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLES, RISK_LEVELS, RISK_NOTE, riskOverall, auditLines, lineStats, flowStats, assigneeOf, flowCan, assignGaps, gapText,
+  stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
+import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
+  byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic } from './app.js';
+
+const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
+const SHORT = { 'Partially compliant': 'Partially', 'Conditionally compliant': 'Conditionally', 'Not compliant': 'Not compliant', Compliant: 'Compliant', 'N/A': 'N/A' };
+async function team() { return call('GET', '/api/team'); }
+// deactivated logins (owner 9 Dec) are not offered, except where already chosen (the old assignment keeps the name)
+const pickable = (p, sel) => p.active !== false || sel === p.id; // ids: core employee ids (uuid text)
+const personOpts = (people, sel, none = '—') => [h('option', { value: '' }, none), ...people.filter((p) => pickable(p, sel)).map((p) => h('option', { value: p.id, selected: sel === p.id }, p.name + (p.dept ? ' · ' + p.dept : '') + (p.active === false ? ' (deactivated)' : '')))];
+
+// ---------- AI area of the auditor screen (owner 9 Dec 2026: clean, separate sections) ----------
+// 1. a highlighted AI disclaimer; 2. "What can potentially go wrong" = the engine's overall scenario (overall.reason) with its
+// overall level, and the "Do now" containment list; 3. a clean table Potential risks | Potential criticality | Potential
+// remediation. Mapping of the engine fields: risk -> Potential risks, level (High / Medium / Low, set by the engine's code)
+// -> Potential criticality, actions (mitigation) -> Potential remediation; why / basis -> "Why this criticality" (folded).
+// The auditor types the rows, or presses "Suggest risks and fixes" (engine fixadvice/risk/live/api.py, web/risk-enabled): the
+// rows are prefilled as a SUGGESTION that the auditor confirms or edits; the server compares (cleanRisks, audit trail).
+export const AI_NOTE = 'These suggestions are generated with AI. Please validate them before use; use at your own discretion.';
+export const aiNote = () => h('div', { class: 'aidisc', role: 'note' }, h('b', {}, 'AI-generated content. '), AI_NOTE);
+const lineTitle = (l) => (l.kind === 'point' ? l.point.question : l.kind === 'company' ? (l.company.title ? l.company.title + ': ' : '') + l.text : l.kind === 'other' ? l.item.ref + ': ' + l.text : `${l.item.ref} (${l.n}): ${l.text}`);
+const critBadge = (lv) => h('span', { class: 'badge lv-' + lv }, lv);
+const RISK_HEAD = ['Potential risks', 'Potential criticality', 'Potential remediation'];
+// form() -> the answer form's current {a, note, ev, cond}; v = the saved answer (its risks and kept suggestion).
+function riskBlock(v, ctx) {
+  let sug = v.sug || (!v.risks?.length ? v.auto?.sug : null) || null; let job = null;
+  const body = h('div', { class: 'tbl' }); const tb = h('table', { class: 'risktbl edit' }, h('thead', {}, h('tr', {}, RISK_HEAD.map((x) => h('th', {}, x)), h('th', {}, ''))));
+  body.append(tb);
+  const ovEl = h('div', { class: 'small riskov' });
+  const overall = () => {
+    const rs = read(); const o = riskOverall(rs.filter((r) => RISK_LEVELS.includes(r.level)).map((r) => ({ ...r, why: r.si != null && sug?.risks[r.si]?.level === r.level ? sug.risks[r.si].why : '' })));
+    ovEl.replaceChildren(...(o ? [h('b', {}, 'Overall criticality (highest row): '), critBadge(o.level)] : []));
+  };
+  const addRow = (r = {}, si = null) => {
+    const risk = h('textarea', { class: 'rk', placeholder: 'What can go wrong in the plant (impact)' }); risk.value = r.risk || '';
+    const level = h('select', { class: 'rl' }, h('option', { value: '' }, 'Choose…'), RISK_LEVELS.map((x) => h('option', { value: x, selected: r.level === x }, x)));
+    const mit = h('textarea', { class: 'rm', placeholder: 'Remediation / CAPA' }); mit.value = r.mitigation || '';
+    const tag = h('div', { class: 'rtag small' });
+    const grp = h('tbody', { class: 'rrow' });
+    grp.append(h('tr', {}, h('td', {}, risk), h('td', {}, level), h('td', {}, mit), h('td', {}, h('button', { type: 'button', class: 'btn sm', title: 'Remove this row', onclick: () => { grp.remove(); overall(); } }, '✕'))),
+      h('tr', { class: 'tagrow' }, h('td', { colspan: 4 }, tag)));
+    if (si != null) grp.dataset.si = si; if (r.src) grp.dataset.saved = r.src;
+    const mark = () => {
+      tag.replaceChildren();
+      if (grp.dataset.si != null) {
+        const s = sug?.risks[+grp.dataset.si]; const same = s && risk.value.trim() === s.risk && level.value === s.level && mit.value.trim() === s.mitigation;
+        tag.append(h('span', { class: same ? 'sg' : 'ed' }, same ? (grp.dataset.saved === 'suggested' ? 'AI suggestion – confirmed' : 'AI suggestion – check it, then submit to confirm') : 'AI suggestion, changed by you' + (s && level.value !== s.level ? ` (suggested: ${s.level})` : '')));
+        if (s?.why || s?.basis) tag.append(h('details', { class: 'why' }, h('summary', {}, 'Why this criticality'), h('div', { class: 'muted' }, 'Suggested ' + s.level + (s.why ? ' ' + s.why : '') + (s.basis ? '. ' + s.basis : ''))));
+      }
+      overall();
+    };
+    for (const x of [risk, level, mit]) x.addEventListener('input', mark);
+    tb.append(grp); mark();
+  };
+  const fill = (list) => { tb.querySelectorAll('tbody').forEach((x) => x.remove()); (list?.length ? list : [{}]).forEach((r) => addRow(r, r.si ?? null)); overall(); };
+  fill(v.risks?.length ? v.risks : sug && sug === v.auto?.sug ? sug.risks.map((x, i) => ({ ...x, si: i })) : v.risks);
+  const scen = h('div');
+  const showSug = () => scen.replaceChildren(...(!sug ? [] : [aiNote(), h('div', { class: 'aisec' }, h('h4', {}, 'What can potentially go wrong'),
+    sug.overall ? h('p', { class: 'small' }, h('b', {}, 'Potential criticality: '), critBadge(sug.overall.level), ' ', sug.overall.reason || '') : null,
+    sug.now?.length ? h('div', { class: 'small' }, h('b', {}, 'Do now (contain):'), h('ul', {}, sug.now.map((x) => h('li', {}, x)))) : null)]));
+  showSug();
+  const msg = h('div', { class: 'small' });
+  const btn = ME.risk ? h('button', { type: 'button', class: 'btn sm', onclick: async () => {
+    const f = ctx.form(); msg.className = 'small'; msg.textContent = '';
+    if (!NOT_MET.has(f.a)) { msg.textContent = 'Choose Not / Partially / Conditionally compliant first.'; return; }
+    if ((f.note + ' ' + f.ev).trim().length < 20) { msg.className = 'small err'; msg.textContent = 'First write the observation (at least a sentence): the suggestion is built from it.'; return; }
+    if (read().length && !confirm('Replace the rows typed here with the AI suggestion?')) return;
+    btn.disabled = true; const t0 = Date.now();
+    const tick = () => { msg.textContent = `Working on the suggestion… this can take a few minutes (${Math.round((Date.now() - t0) / 1000)} s). You can keep filling the form.`; };
+    try {
+      let r = await call('POST', `/api/audits/${ctx.id}/risk`, { key: ctx.key, ...f }); const j = r.job; tick();
+      while (r.status === 'running') { await new Promise((ok) => setTimeout(ok, 5000)); tick(); r = await call('GET', '/api/risk/' + j); }
+      if (r.status !== 'ok') { msg.className = 'small err'; msg.textContent = r.message || 'No suggestion could be made.'; return; }
+      job = j; sug = { risks: r.risks, overall: r.overall, now: r.now };
+      fill(r.risks.map((x, i) => ({ ...x, si: i }))); showSug();
+      msg.textContent = 'Suggestion filled in below. Check each row and criticality, change what is wrong, then submit the answer.';
+    } catch (x) { msg.className = 'small err'; msg.textContent = x.message; } finally { btn.disabled = false; }
+  } }, 'Suggest risks and fixes (AI)') : null;
+  const el = h('div', { class: 'riskbox' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('b', {}, 'Risk assessment'), btn), msg, scen,
+    h('div', { class: 'aisec' }, h('h4', {}, 'Risk assessment table'), body, ovEl, h('button', { type: 'button', class: 'btn sm', onclick: () => addRow() }, '+ Add row')));
+  function read() {
+    return [...tb.querySelectorAll('tbody.rrow')].map((r) => ({ risk: r.querySelector('.rk').value, level: r.querySelector('.rl').value, mitigation: r.querySelector('.rm').value,
+      ...(r.dataset.si != null ? { si: +r.dataset.si } : {}) })).filter((r) => r.risk.trim() || r.mitigation.trim());
+  }
+  return { el, get: read, job: () => job };
+}
+const SRC_TAG = { suggested: 'AI suggestion, confirmed', edited: 'AI suggestion, edited' };
+const decCell = (d) => (!d ? h('td', { class: 'muted' }, '–') : h('td', {}, h('span', { class: 'sbadge ' + (d.ok ? 's-Yes' : 's-No') }, d.ok ? 'Accepted' : 'Rejected'), d.c ? h('div', { class: 'small' }, d.c) : null));
+// read-only risk table; with the verifier / re-verifier decision columns when they exist (dec: [[label, rd], ...])
+function riskView(v, dec = []) {
+  const risks = v.risks; if (!risks?.length) return null; const o = riskOverall(risks); const cols = dec.filter(([, rd]) => rd?.length);
+  const tb = h('table', { class: 'risktbl' }, h('tr', {}, RISK_HEAD.map((x) => h('th', {}, x)), cols.map(([l]) => h('th', {}, l))),
+    risks.map((r, i) => h('tr', {}, h('td', {}, r.risk, SRC_TAG[r.src] ? h('div', { class: 'small muted' }, SRC_TAG[r.src] + (r.sl ? ', suggested ' + r.sl : '')) : null),
+      h('td', {}, critBadge(r.level)), h('td', { class: 'pre' }, r.mitigation || ''), cols.map(([, rd]) => decCell(rd[i])))));
+  return h('div', { class: 'riskbox' }, risks.some((r) => r.src !== 'manual') ? aiNote() : null,
+    v.sug?.overall?.reason ? h('div', { class: 'aisec' }, h('h4', {}, 'What can potentially go wrong'), h('p', { class: 'small' }, v.sug.overall.reason)) : null,
+    h('div', { class: 'aisec' }, h('h4', {}, 'Risk assessment table'), h('div', { class: 'tbl' }, tb), h('div', { class: 'small' }, h('b', {}, 'Overall criticality (highest row): '), critBadge(o.level))));
+}
+
+// ---------- "Pull corresponding SOPs" (owner 9 Dec): the SOP finder for one point; shown in the AI area with the disclaimer.
+// The suggestion fills the compliance choice only when the auditor clicks "Use this suggestion"; it is never set by itself.
+const SOP_SUGGEST = { COVERED: 'Compliant', GAP: 'Partially compliant', MISSING: 'Not compliant' };
+const SOP_HEAD = { COVERED: 'Your SOP covers this', GAP: 'Your SOP has a gap', MISSING: 'SOP not found' };
+function sopResult(r, use) {
+  if (r.status !== 'answered') return h('div', { class: 'notice small' }, r.message || 'The SOP finder is not available right now. Please try again later.');
+  const card = (g) => h('div', { class: 'card sopcard' }, h('div', { class: 'small' }, h('b', {}, g.sop), g.title ? ' ' + g.title : '', g.section ? h('span', { class: 'muted' }, ' · section ' + g.section) : ''),
+    g.says ? h('blockquote', { class: 'small' }, g.says) : '');
+  const sug = SOP_SUGGEST[r.verdict];
+  return h('div', { class: 'aibox sopres' }, aiNote(),
+    h('div', { class: 'aisec' }, h('h4', {}, SOP_HEAD[r.verdict] || String(r.verdict || '')), r.summary ? h('p', { class: 'small' }, r.summary) : '',
+      r.label ? h('div', { class: 'small muted' }, 'Searched: ' + r.label) : ''),
+    r.verdict !== 'MISSING' && r.governing?.length ? h('div', { class: 'aisec' }, h('h4', {}, 'Governing SOP sections'), r.governing.map(card)) : '',
+    r.verdict === 'GAP' && r.missing?.length ? h('div', { class: 'aisec' }, h('h4', {}, 'What the SOP lacks'),
+      h('ul', { class: 'small' }, r.missing.map((m) => h('li', {}, h('b', {}, m.sop), m.title ? ' ' + m.title : '', ': ', m.lacks)))) : '',
+    r.verdict === 'MISSING' && r.suggested_sop?.title ? h('div', { class: 'aisec' }, h('h4', {}, 'Suggested SOP: ' + r.suggested_sop.title),
+      h('ol', { class: 'small' }, (r.suggested_sop.contents || []).map((c) => h('li', {}, typeof c === 'string' ? c : c.line || '')))) : '',
+    sug ? h('div', { class: 'row' }, h('span', { class: 'small' }, 'Suggested status: ', h('b', {}, sug)),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => use(sug) }, 'Use this suggestion')) : '');
+}
+
+// ---------- Audit Assistant (owner go 5 Dec 2026; renamed + run history + reports + connected products 9 Dec) ----------
+const AUTO_KIND = { compliant: 'Compliant', partial: 'Partially compliant', conditional: 'Conditionally compliant', not_compliant: 'Not compliant', needs_person: 'Needs a person on site', cannot_check: 'Cannot check from data' };
+// the draft's banner + its evidence pack (records checked, which check failed, record ids)
+function autoNote(d, draft) {
+  const p = d.pack || {};
+  const det = h('details', { class: 'small' }, h('summary', {}, 'How it was checked'),
+    p.method ? h('div', {}, p.method) : null,
+    p.coverage ? h('div', {}, `Checked: ${p.coverage.says}: ${p.coverage.count}`) : null,
+    p.population != null ? h('div', {}, `Records in the period: ${p.population}; sampled: ${p.sample?.size ?? 0} (always included major/critical: ${p.sample?.always_included ?? 0})`) : null,
+    p.rules?.length ? h('ul', {}, p.rules.map((r) => h('li', {}, `${r.says}: ${r.count} found (allowed ${r.max_count})`, r.records?.length ? h('span', { class: 'muted' }, ' – ' + r.records.slice(0, 15).join(', ') + (r.records.length > 15 ? ' …' : '')) : null))) : null,
+    p.attributes?.length ? h('ul', {}, p.attributes.map((x) => h('li', {}, `${x.ask}: ${x.failed.length ? 'no on ' + x.failed.join(', ') : 'yes on all sampled'}`, x.for_person?.length ? h('span', { class: 'muted' }, ` (a person must read ${x.for_person.length} record(s))`) : null))) : null,
+    p.blocked_by?.length ? h('div', { class: 'muted' }, 'Not checked (data not published yet): ' + p.blocked_by.join('; ')) : null,
+    p.error ? h('div', { class: 'err' }, 'Could not check: ' + p.error) : null,
+    h('div', { class: 'muted' }, `Data views: ${(p.views || []).join(', ') || '—'} · test card v${p.card_version ?? '?'} · card set ${d.card_set} · ${d.rule_version} · period ${d.period}`));
+  return h('div', { class: 'autonote' }, h('div', { class: 'small' }, h('span', { class: 'badge auto' }, 'Audit Assistant ' + (draft ? 'draft' : 'check')), ' ',
+    h('b', {}, AUTO_KIND[d.kind] || d.kind), d.why ? h('span', { class: 'muted' }, ' – ' + d.why) : null,
+    draft ? h('div', { class: 'muted' }, d.a ? 'Prefilled below from the plant data. Check it, change what is wrong, then submit the answer.' : 'Not answered by the Audit Assistant: check it yourself.') : null), det);
+}
+function autoPanel(id, onDone) {
+  const box = h('div', { class: 'panel runbox' }); const from = h('input', { type: 'date' }), to = h('input', { type: 'date' });
+  const y = serverNow(); to.value = y.toISOString().slice(0, 10); y.setFullYear(y.getFullYear() - 1); from.value = y.toISOString().slice(0, 10);
+  const out = h('div', { class: 'small' }); let timer = null; let sawRunning = false;
+  const show = (j) => {
+    if (!j || j.status === 'none') { out.replaceChildren(); return; }
+    if (j.status === 'unavailable' || j.status === 'failed') { out.replaceChildren(h('span', { class: 'err' }, j.message)); go.disabled = !ME.auto; return; }
+    const pct = j.phase === 'checks' ? (j.checks_total ? Math.max(5, Math.round(10 * j.checks_done / j.checks_total)) : 5) : j.risk_total ? 10 + Math.round(90 * j.risk_done / j.risk_total) : 100;
+    const sm = Object.entries(j.summary || {}).map(([k, n]) => `${AUTO_KIND[k] || k} ${n}`).join(' · ');
+    out.replaceChildren(h('div', { class: 'bar' }, h('span', { style: `width:${pct}%` })),
+      h('div', {}, j.phase === 'checks' ? (j.checks_total ? `Checking the plant data… ${j.checks_done} of ${j.checks_total} checks done. This can take a few hours; you can leave this page and come back.` : 'Checking the plant data…') : j.phase === 'risks' ? `Drafts filled: ${j.drafted}. Risk assessment: ${j.risk_done} of ${j.risk_total} done (US$${j.spent} of US$${j.cap} cap).`
+        : `Done. Drafts filled: ${j.drafted}${j.skipped ? ` (${j.skipped} already answered, left alone)` : ''}. Risk suggestions: ${j.risk_done}${j.risk_reused ? ` (${j.risk_reused} reused)` : ''}. Cost US$${j.spent}.`),
+      ...[sm ? h('div', { class: 'muted' }, sm) : null, j.message ? h('div', { class: 'muted' }, j.message) : null].filter(Boolean));
+    if (j.status === 'running') { sawRunning = true; go.disabled = true; clearTimeout(timer); timer = setTimeout(poll, 4000); }
+    else { go.disabled = !ME.auto; if (j.status === 'done' && sawRunning && onDone) { sawRunning = false; onDone(); } }
+  };
+  const poll = async () => { if (!document.body.contains(box)) return; try { show(await call('GET', `/api/audits/${id}/auto`)); } catch (x) { out.replaceChildren(h('span', { class: 'err' }, x.message)); } };
+  const go = h('button', { class: 'btn pri big', disabled: !ME.auto, onclick: async () => {
+    if (!confirm('Run the Audit Assistant? It reads the plant data (read-only), fills drafts on points nobody has answered yet, and then suggests risks and fixes for the points not met.\n\nA full run can take a few hours. It runs in the background: you can leave the page and come back.')) return;
+    go.disabled = true; try { show(await call('POST', `/api/audits/${id}/auto`, { period_from: from.value, period_to: to.value })); } catch (x) { go.disabled = false; out.replaceChildren(h('span', { class: 'err' }, x.message)); }
+  } }, '▶ Run Audit Assistant');
+  add(box, h('h3', {}, 'Run the Audit Assistant'), h('p', { class: 'small muted' }, 'It checks the plant data of the connected products with fixed test cards and fills each point as a draft. People still answer, verify and re-verify.'),
+    ME.auto ? null : h('p', { class: 'small err' }, 'The Audit Assistant is not switched on for this site yet (no plant connection).'),
+    h('div', { class: 'row', style: 'margin-top:6px' }, h('label', { class: 'small' }, 'Period from ', from), h('label', { class: 'small' }, 'to ', to), go), out);
+  poll(); return box;
+}
+const initials = (name) => name.replace(/[^A-Za-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+function productsPanel(list) {
+  const card = (p) => {
+    const badge = h('span', { class: 'pinit' }, initials(p.name));
+    const img = p.logo ? h('img', { src: p.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(badge) }) : badge;
+    return h('a', { class: 'pcard', href: p.url, target: '_blank', rel: 'noopener' }, h('span', { class: 'plogo' }, img), h('span', { class: 'pname' }, p.name));
+  };
+  return h('div', { class: 'panel' }, h('h3', {}, 'Connected products'), h('p', { class: 'small muted' }, 'The Audit Assistant reads the records of these products for this plant (read-only). Click one to open it.'),
+    list.length ? h('div', { class: 'pgrid' }, list.map(card)) : h('p', { class: 'small muted' }, 'No product is connected yet.'));
+}
+const countsText = (c) => RUN_ORDER_UI.filter((k) => c?.[k]).map((k) => `${k} ${c[k]}`).join(' · ');
+const RUN_ORDER_UI = ['Not compliant', 'Partially compliant', 'Conditionally compliant', 'Needs a person on site', 'Cannot check from data', 'Compliant', 'N/A'];
+export async function viewAssistant(id) {
+  const [a, runs, pr] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/runs`), call('GET', '/api/products')]);
+  const tb = h('table', {}, h('tr', {}, ['Started', 'By', 'Period', 'Status', 'Result', ''].map((x) => h('th', {}, x))),
+    runs.map((r) => h('tr', {}, h('td', {}, fmtDate(r.started)), h('td', {}, r.by), h('td', {}, r.period), h('td', {}, r.status + (r.source === 'command line' ? ' (command line)' : '')), h('td', { class: 'small' }, countsText(r.counts) || '–'),
+      h('td', {}, r.status === 'running' ? h('span', { class: 'muted small' }, 'running…') : h('a', { class: 'btn sm', href: `#/run/${id}/${r.id}` }, 'Open report')))));
+  add($app().replaceChildren() || $app(), h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')),
+    h('h1', {}, 'Audit Assistant: ', a.name), aiNote(),
+    qa() && a.status !== 'closed' && modeOf(a.config) === 'points' ? autoPanel(id, () => viewAssistant(id)) : null,
+    h('div', { class: 'panel' }, h('h3', {}, 'Reports (runs of this audit)'), runs.length ? h('div', { class: 'rep tbl' }, tb) : h('p', { class: 'small muted' }, 'No run yet.')),
+    productsPanel(pr.products));
+}
+// Audit Assistant report (owner 9 Dec, section 7): header card, status tiles + chart, one card per point (plain sentence, record
+// chips, AI risk suggestions, "How it was checked" folded), Compliant / cannot-check folded, print + Excel, technical footer.
+// Sections render their cards only when opened (about 800 points per run).
+const TILE = [['Not compliant', 'c-no'], ['Partially compliant', 'c-part'], ['Conditionally compliant', 'c-cond'], ['Needs a person on site', 'c-np'], ['Cannot check from data', 'c-cc'], ['Compliant', 'c-yes'], ['N/A', 'c-na']];
+const OPEN_FIRST = new Set(['Not compliant', 'Partially compliant', 'Conditionally compliant']);
+const CRIT = { critical: 'High', major: 'Medium', minor: 'Low' };
+const dayFmt = (d, y = true) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(y ? { year: 'numeric' } : {}), timeZone: 'UTC' });
+const periodText = (a, b) => (a && b ? `${dayFmt(a, a.slice(0, 4) !== b.slice(0, 4))} – ${dayFmt(b)}` : '');
+function recChips(rec, n) {
+  const box = h('div', { class: 'recs' }); const draw = (all) => { box.replaceChildren(...(all ? rec : rec.slice(0, 8)).map((x) => h('span', { class: 'rchip' }, x)));
+    if (!all && rec.length > 8) box.append(h('button', { class: 'btn sm', onclick: () => draw(true) }, `Show all ${n}`));
+    else if (n > rec.length) box.append(h('span', { class: 'small muted' }, ` … ${n - rec.length} more in the Excel export`)); };
+  draw(false); return box;
+}
+function sugBlock(sug) {
+  if (!sug?.risks?.length) return null;
+  return h('div', { class: 'riskbox' }, aiNote(), sug.overall?.reason ? h('div', { class: 'aisec' }, h('h4', {}, 'What can potentially go wrong'), h('p', { class: 'small' }, sug.overall.reason)) : null,
+    h('div', { class: 'tbl' }, h('table', { class: 'risktbl' }, h('tr', {}, RISK_HEAD.map((x) => h('th', {}, x))),
+      sug.risks.map((r) => h('tr', {}, h('td', {}, r.risk), h('td', {}, critBadge(r.level)), h('td', { class: 'pre' }, r.mitigation || ''))))));
+}
+function runCard(f, id, period) {
+  const d = f.d || {}; const crit = CRIT[f.grade];
+  const how = h('details', { class: 'how' }, h('summary', {}, 'How it was checked'), h('ul', { class: 'small' },
+    (d.checks || []).map((c) => h('li', {}, c.n > c.max ? h('span', { class: 'err' }, `✗ ${c.n} found (allowed ${c.max})`) : h('span', { class: 'ok' }, '✓ passed'), ' ', c.says)),
+    (d.not_run || []).map((c) => h('li', { class: 'muted' }, '– not run: ', c.says, c.why ? ` (${c.why})` : ''))),
+    h('div', { class: 'small muted' }, [period && 'Data period: ' + period, d.cover?.n ? `Records in scope: ${d.cover.n}` : '', d.products?.length ? 'Data read from: ' + d.products.join(', ') : ''].filter(Boolean).join(' · ')),
+    !d.checks && f.evidence ? h('div', { class: 'small muted' }, f.evidence) : null);
+  return h('div', { class: 'card point rcard' },
+    h('div', { class: 'chead' }, h('span', { class: 'sbadge s-' + (STATUS_CLS(f.status) || 'Other') }, f.status), h('span', { class: 'badge' }, AREA_NAMES[f.area] || f.area),
+      crit ? h('span', { class: 'badge lv-' + crit }, 'Criticality: ' + crit) : null, h('span', { class: 'small muted pref' }, f.key.replace(/^P:/, ''))),
+    h('div', { class: 'ctitle' }, f.point),
+    f.summary || f.observation ? h('div', { class: 'found' }, h('b', {}, 'What we found: '), f.summary || f.observation) : null,
+    (d.found || []).length ? h('div', {}, d.found.map((x, i) => h('div', { class: 'fitem' }, d.found.length > 1 || i ? h('div', { class: 'small' }, x.sev ? h('span', { class: 'badge lv-' + CRIT[x.sev] }, CRIT[x.sev]) : null, ' ', x.what, ` (${x.n})`) : null,
+      x.rec.length ? recChips(x.rec, x.n) : null))) : null,
+    sugBlock(f.sug),
+    f.status === 'Compliant' && !d.checks?.length ? null : how,
+    h('div', { class: 'row noprint' }, h('button', { class: 'btn sm', onclick: () => { sessionStorage.setItem('mac_focus', f.point); location.hash = '#/audit/' + id; } }, 'Open this point in the audit')));
+}
+export async function viewRun(id) {
+  const rid = (location.hash.match(/^#\/run\/\d+\/(\d+)/) || [])[1];
+  const r = await call('GET', `/api/audits/${id}/runs/${rid}`);
+  const known = new Set(TILE.map(([k]) => k)); const total = r.findings.length; const period = periodText(r.period_from, r.period_to);
+  const groups = [...TILE.map(([k, cls]) => [k, cls, r.findings.filter((f) => f.status === k)]), ['Other', 'c-na', r.findings.filter((f) => !known.has(f.status))]].filter(([, , l]) => l.length);
+  const secs = new Map();
+  const sec = ([k, cls, list]) => {
+    const body = h('div', { class: 'areabody' }); let done = false; const fill = () => { if (done) return; done = true; add(body, list.map((f) => runCard(f, id, period))); };
+    const det = h('details', { class: 'area rsec', id: 'sec-' + cls }, h('summary', {}, h('span', {}, h('span', { class: 'dot ' + cls }), k), h('span', { class: 'c' }, String(list.length))), body);
+    det.addEventListener('toggle', () => det.open && fill()); if (OPEN_FIRST.has(k)) { det.open = true; fill(); }
+    secs.set(k, det); return det;
+  };
+  const sections = groups.map(sec);
+  const tiles = h('div', { class: 'tiles' }, TILE.filter(([k]) => r.counts?.[k]).map(([k, cls]) => h('button', { class: 'tile ' + cls, onclick: () => { const d = secs.get(k); if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth' }); } } },
+    h('span', { class: 'tn' }, String(r.counts[k])), h('span', { class: 'tl' }, k))));
+  const chart = h('div', { class: 'chart', role: 'img', 'aria-label': TILE.map(([k]) => `${k} ${r.counts?.[k] || 0}`).join(', ') },
+    TILE.filter(([k]) => r.counts?.[k]).map(([k, cls]) => { const n = r.counts[k]; const pct = total ? Math.round(1000 * n / total) / 10 : 0;
+      return h('div', { class: 'crow' }, h('span', { class: 'clbl' }, k), h('span', { class: 'ctrack' }, h('span', { class: 'cfill ' + cls, style: `width:${pct}%` })), h('span', { class: 'cval' }, `${n} (${pct}%)`)); }));
+  const runOn = r.started ? new Date(r.started).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  add($app().replaceChildren() || $app(),
+    h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/assistant/' + id }, '← Audit Assistant'), h('a', { class: 'btn sm', href: '#/audit/' + id }, 'Audit'),
+      h('span', { style: 'flex:1' }), h('button', { class: 'btn sm', onclick: () => window.print() }, 'Print / PDF'),
+      h('a', { class: 'btn sm', href: `/api/audits/${id}/runs/${r.id}/export.xlsx` }, 'Excel')),
+    h('div', { class: 'panel rhead' }, h('h1', {}, 'Audit Assistant report'),
+      h('div', { class: 'rtitle' }, r.audit?.name || '', r.audit?.site ? h('span', { class: 'muted' }, ' · ' + r.audit.site) : null),
+      h('div', { class: 'small' }, period ? [h('b', {}, 'Data period: '), period, ' · '] : null, `Run on ${runOn} by ${r.by}`, ` · ${total} audit points`),
+      r.status === 'incomplete' || r.status === 'interrupted' || r.status === 'failed' ? h('div', { class: 'notice small' }, h('b', {}, r.status === 'incomplete' ? 'Incomplete run: ' : 'Run stopped: '), r.message || '') :
+        r.message ? h('div', { class: 'small muted' }, r.message) : null),
+    aiNote(),
+    h('div', { class: 'panel' }, tiles, chart),
+    sections,
+    h('details', { class: 'small muted rfoot' }, h('summary', {}, 'Technical details'),
+      h('div', {}, `Run ${r.id} · ${r.source === 'command line' ? 'imported from the command line' : 'run from the website'} · status ${r.status} · card set ${r.card_set || '–'} · rules ${r.rule_version || '–'} · drafts filled ${r.drafted}${r.skipped ? `, left alone ${r.skipped}` : ''} · risk suggestions ${r.risk_done}`),
+      r.report ? h('details', {}, h('summary', {}, 'Run report (text)'), h('pre', { class: 'small', style: 'white-space:pre-wrap;overflow-x:auto' }, r.report)) : null));
+}
+
+// ---------- audit page ----------
+export async function viewFlowAudit(a) {
+  const id = a.id; const cfg = a.config; const answers = a.answers; let flow = a.flow; const mode = modeOf(cfg);
+  const T = { people: a.people || [], departments: a.departments || [], sites: a.sites || [] }; // sent with the audit (no Team access needed)
+  const people = T.people; const pname = Object.fromEntries(people.map((p) => [p.id, p.name]));
+  // only audit team members are picked (ACL test 9 Dec); people already in a slot stay listed so saving keeps them
+  const inSlot = new Set([...Object.values(flow.areas || {}).flatMap((e) => [e.answerer, e.verifier, e.reverifier]), ...Object.values(flow.lines || {}).map((e) => e.answerer)]);
+  const doers = people.filter((p) => p.role === 'member' || inSlot.has(p.id));
+  const full = ME.role === 'qa' || ME.role === 'approver'; // exports, print, closing, Audit Assistant: HoD + final approver
+  const files = a.files || [];
+  const open = () => a.status !== 'closed';
+  // a member gets ONLY his own points from the server (own_keys, ACL 9 Dec): the page, the filters and the counts use just those
+  const own = a.member_view ? new Set(a.own_keys || []) : null;
+  const lines = auditLines(DATA, cfg).filter((l) => !own || own.has(l.key)); const LINE = new Map(lines.map((l) => [l.key, l]));
+  const ui = { q: '', filter: qa() || own ? 'all' : 'mine', open: new Set() };
+  const focus = sessionStorage.getItem('mac_focus'); if (focus) { sessionStorage.removeItem('mac_focus'); ui.q = focus.toLowerCase(); ui.filter = 'all'; } // "Open this point" from a report
+  const stat = h('div', { class: 'stat' }); const msg = h('span', { class: 'small muted' });
+  const allLines = auditLines(DATA, cfg); // the area team needs every line of the audit, not only the member's own
+  const ctx = (l) => ({ user: ME, open: open(), v: answers[l.key], asg: assigneeOf(flow, l, allLines) });
+  const mineNow = (l) => { const c = ctx(l); const st = stateOf(c.v); return ((st === '' || st === 'returned') && !flowCan('answer', c)) || (st === 'answered' && !flowCan('verify', c)) || (st === 'verified' && !flowCan('reverify', c)); };
+  function counts() {
+    const s = lineStats(lines, answers); const f = flowStats(lines, answers); const my = lines.filter(mineNow).length;
+    stat.replaceChildren(h('b', {}, s.done), ` of ${s.total} answered · `, h('span', { class: 'ok' }, `Compliant ${s.yes}`), ` · Partially ${s.partial} · Conditionally ${s.cond} · `,
+      h('span', { class: 'err' }, `Not compliant ${s.no}`), ` · N/A ${s.na}`, h('br'),
+      `To verify ${f.answered} · to re-verify ${f.verified} · `, h('b', {}, `re-verified ${f.reverified}`), f.returned ? ` · sent back ${f.returned}` : '', ' · ', h('span', { class: 'mywork' }, `your work: ${my}`));
+    for (const [el, keys] of areaCounters) el.textContent = areaText(keys);
+  }
+  const want = (key) => {
+    const l = LINE.get(key); const v = answers[key]; const st = stateOf(v);
+    switch (ui.filter) {
+      case 'mine': return mineNow(l);
+      case 'open': return st === '';
+      case 'answered': return st === 'answered';
+      case 'verified': return st === 'verified';
+      case 'returned': return st === 'returned';
+      case 'done': return st === 'reverified';
+      case 'notmet': return NOT_MET.has(v?.a);
+      case 'unassigned': return !assigneeOf(flow, l).answerer;
+      default: return true;
+    }
+  };
+
+  // one line's flow box: who, state, the answer, sign-offs and the actions this user may take
+  function flowBox(l, hint) {
+    const box = h('div', { class: 'flow' });
+    const draw = () => {
+      box.replaceChildren(); const v = answers[l.key] || {}; const st = stateOf(v); const asg = assigneeOf(flow, l, allLines); const c = ctx(l);
+      box.className = 'flow st-' + (st || 'open');
+      const lineAsg = null; // owner 9 Dec: single points are given out by the lead auditor (lead view), not on the HoD's screen
+      const dp = (d) => (d ? ` (${d})` : '');
+      add(box, h('div', { class: 'flowhead small' }, h('span', { class: 'badge stb' }, STATES[st]),
+        h('span', {}, 'Auditor: ', h('b', {}, pname[asg.answerer] || 'not assigned'), dp(asg.dept)),
+        asg.verifier ? h('span', { class: 'muted' }, 'Verifier: ' + pname[asg.verifier] + dp(asg.vdept)) : null, asg.reverifier ? h('span', { class: 'muted' }, 'Re-verifier: ' + pname[asg.reverifier] + dp(asg.rdept)) : null,
+        lineAsg ? h('label', { class: 'muted' }, 'Point to: ', lineAsg) : null));
+      if (v.back && st === 'returned') box.append(h('div', { class: 'backnote small' }, h('b', {}, `Rejected by ${v.back.name} (${v.back.step}): `), v.back.reason,
+        v.back.rd?.some((d) => !d.ok) ? h('div', {}, h('b', {}, 'Risk rows: '), rdText(v.back.rd)) : null));
+      const canAnswer = !flowCan('answer', c);
+      if (v.a && !canAnswer) {
+        add(box, h('div', { class: 'answer' }, h('span', { class: 'sbadge s-' + STATUS_CLS(v.a) }, v.a), v.grade ? h('span', { class: 'badge' }, 'grade: ' + v.grade) : null,
+          v.cond ? h('div', { class: 'small' }, h('b', {}, 'Condition: '), v.cond) : null, v.ev ? h('div', { class: 'small' }, h('b', {}, 'Evidence seen: '), v.ev) : null,
+          v.note ? h('div', { class: 'small' }, h('b', {}, 'Observation: '), v.note) : null, fileList(l.key, false)), v.auto ? autoNote(v.auto, false) : null,
+        riskView(v, [['Verifier', v.ver?.rd], ['Re-verifier', v.rev?.rd]]),
+        h('div', { class: 'signs small muted' }, v.ans ? `Answered by ${v.ans.name}, ${fmtDate(v.ans.at)}` : '', v.ver ? h('div', {}, `Accepted by the verifier ${v.ver.name}, ${fmtDate(v.ver.at)}${v.ver.c ? ': ' + v.ver.c : ''}`) : null,
+          v.rev ? h('div', {}, `Accepted by the re-verifier ${v.rev.name}, ${fmtDate(v.rev.at)}${v.rev.c ? ': ' + v.rev.c : ''}`) : null));
+      }
+      if (canAnswer) box.append(answerForm(l, v, hint, draw));
+      for (const [act, label] of [['verify', 'Verifier'], ['reverify', 'Re-verifier']]) if (!flowCan(act, c)) box.append(signForm(l, v, act, label, draw));
+    };
+    draw(); return box;
+  }
+  // attachments of one line (slide 5): list (download links) + add / remove while this user may answer the line
+  function fileList(key, edit) {
+    const box = h('div', { class: 'files small' }); const err = h('span', { class: 'err' });
+    const draw = () => {
+      const mine = files.filter((f) => f.key === key); box.replaceChildren();
+      if (!mine.length && !edit) return;
+      add(box, h('b', {}, 'Attachments: '), mine.length ? null : h('span', { class: 'muted' }, 'none '));
+      for (const f of mine) add(box, h('span', { class: 'chip' }, h('a', { href: `/api/audits/${id}/files/${f.id}` }, f.name), h('span', { class: 'muted' }, ` ${Math.max(1, Math.round(f.size / 1024))} KB`),
+        edit ? h('button', { type: 'button', class: 'btn sm', title: 'Remove', onclick: async () => { try { await call('DELETE', `/api/audits/${id}/files/${f.id}`); files.splice(files.indexOf(f), 1); draw(); } catch (x) { err.textContent = x.message; } } }, '✕') : null));
+      if (edit) {
+        const inp = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.doc,.docx,.xls,.xlsx,.csv,.txt', onchange: async () => {
+          const f = inp.files[0]; if (!f) return; err.textContent = '';
+          if (f.size > 20 * 1024 * 1024) { err.textContent = 'Max 20 MB.'; return; }
+          try {
+            const r = await fetch(`/api/audits/${id}/files?key=${encodeURIComponent(key)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'X-Requested-With': 'mac' }, body: f });
+            const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Upload failed');
+            files.push({ id: j.id, key, name: f.name, size: f.size }); draw();
+          } catch (x) { err.textContent = x.message; }
+        } });
+        box.append(h('label', { class: 'btn sm' }, '+ Add file', inp), err);
+      }
+    };
+    draw(); return box;
+  }
+  function answerForm(l, v, hint, done) {
+    const d = !v.a && v.auto ? v.auto : null; // Audit Assistant draft: prefilled, the assigned person checks and submits
+    let cur = v.a || d?.a || ''; const err = h('div', { class: 'err small' });
+    const cond = h('textarea', { placeholder: 'Condition (required): what must happen, by when' }); cond.value = v.cond || '';
+    const ev = h('textarea', { class: 'short', placeholder: 'Evidence seen (SOP / record numbers, what was observed)' }); ev.value = v.ev || d?.ev || '';
+    const note = h('textarea', { class: 'short', placeholder: 'Observation' }); note.value = v.note || d?.note || '';
+    const rb = riskBlock(v, { id, key: l.key, form: () => ({ a: cur, note: note.value, ev: ev.value, cond: cond.value }) });
+    const notmet = h('div', {}, rb.el);
+    const condL = h('label', { class: 'f' }, 'Condition', cond);
+    const show = () => { condL.style.display = cur === 'Conditionally compliant' ? '' : 'none'; notmet.style.display = NOT_MET.has(cur) ? '' : 'none'; btns.forEach((b, i) => b.classList.toggle('on', FLOW_ANSWERS.set[i] === cur)); };
+    const btns = FLOW_ANSWERS.set.map((x) => h('button', { type: 'button', class: STATUS_CLS(x), onclick: () => { cur = x; show(); } }, SHORT[x]));
+    const submit = h('button', { class: 'btn pri sm', onclick: async () => {
+      err.textContent = '';
+      if (!cur) { err.textContent = 'Choose a status.'; return; }
+      if (cur === 'Conditionally compliant' && !cond.value.trim()) { err.textContent = 'Write the condition.'; cond.focus(); return; }
+      submit.disabled = true;
+      try {
+        const r = await call('POST', `/api/audits/${id}/line`, { key: l.key, action: 'answer', a: cur, cond: cond.value, ev: ev.value, note: note.value, risks: NOT_MET.has(cur) ? rb.get() : [], ...(NOT_MET.has(cur) && rb.job() ? { sug: rb.job() } : {}) });
+        answers[l.key] = r.v; done(); counts();
+      } catch (x) { err.textContent = x.message; submit.disabled = false; }
+    } }, stateOf(v) === 'answered' ? 'Update answer' : 'Submit answer');
+    // owner 9 Dec (slide 5): the compliance choice sits just above the submit part; the risk table follows a not-met choice
+    const sopBox = h('div');
+    const sopBtn = ME.sop && l.kind === 'point' && ME.role !== 'qa' && ME.role !== 'lead' ? h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+      if (note.value.trim().length < 20) { sopBox.replaceChildren(h('div', { class: 'notice small' }, 'Write the observation first (at least one sentence), then pull the SOPs.')); note.focus(); return; }
+      sopBtn.disabled = true; sopBox.replaceChildren(h('p', { class: 'small muted' }, 'Searching the SOP library… this can take a minute or two.'));
+      try {
+        let r = await call('POST', `/api/audits/${id}/sop`, { key: l.key, observation: note.value });
+        while (r.status === 'running') { const job = r.job; await new Promise((ok) => setTimeout(ok, 3000)); r = await call('GET', '/api/sop/' + job); if (r.status === 'running') r.job = job; }
+        sopBox.replaceChildren(sopResult(r, (x) => { cur = x; show(); btns[FLOW_ANSWERS.set.indexOf(x)]?.focus(); }));
+      } catch (x) { sopBox.replaceChildren(h('p', { class: 'err small' }, x.message)); }
+      sopBtn.disabled = false;
+    } }, 'Pull corresponding SOPs') : null;
+    const f = h('div', { class: 'aform' }, d ? autoNote(d, true) : null, h('label', { class: 'f' }, 'Evidence seen', ev), h('label', { class: 'f' }, 'Observation', note),
+      sopBtn ? h('div', { class: 'row' }, sopBtn) : null, sopBox, fileList(l.key, true),
+      h('div', { class: 'small', style: 'margin-top:6px' }, h('b', {}, 'Compliance')), h('div', { class: 'ans st5' }, btns), condL, notmet, h('div', { class: 'row' }, submit, err));
+    show(); return f;
+  }
+  // verifier / re-verifier (slide 7): accept or reject the point AND each risk row, with comments. A rejected row needs a
+  // comment and means the point is rejected (sent back to the auditor). Same rules on the server (cleanRiskDecisions).
+  function signForm(l, v, act, label, done) {
+    const comment = h('input', { type: 'text', class: 'note', placeholder: 'Comment (optional when you accept, required when you reject)' });
+    const err = h('span', { class: 'err small' });
+    const rows = (v.risks || []).map((r, i) => {
+      const st = { ok: null }; const c = h('input', { type: 'text', class: 'note', placeholder: 'Comment (required if rejected)' });
+      const bA = h('button', { type: 'button', class: 'Yes', onclick: () => { st.ok = true; paint(); } }, 'Accept');
+      const bR = h('button', { type: 'button', class: 'No', onclick: () => { st.ok = false; paint(); } }, 'Reject');
+      const paint = () => { bA.classList.toggle('on', st.ok === true); bR.classList.toggle('on', st.ok === false); };
+      return { st, c, tr: h('tr', {}, h('td', {}, `R${i + 1} `, r.risk), h('td', {}, critBadge(r.level)), h('td', {}, h('div', { class: 'ans' }, bA, bR), c)) };
+    });
+    const go = async (action, extra) => {
+      err.textContent = '';
+      const rd = rows.map((x) => ({ ok: x.st.ok, c: x.c.value }));
+      if (rd.some((d) => d.ok == null)) { err.textContent = 'Accept or reject each risk row first.'; return; }
+      try { const r = await call('POST', `/api/audits/${id}/line`, { key: l.key, action, ...extra, ...(rows.length ? { rd } : {}) }); answers[l.key] = r.v; done(); counts(); } catch (x) { err.textContent = x.message; }
+    };
+    const reject = h('button', { class: 'btn sm danger', onclick: () => { if (!comment.value.trim()) { err.textContent = 'Write why it is rejected.'; comment.focus(); return; } go('return', { reason: comment.value }); } }, 'Reject (send back)');
+    return h('div', { class: 'sform' }, h('div', { class: 'small' }, h('b', {}, `Your step (${label}): accept or reject this point`)),
+      rows.length ? h('div', { class: 'tbl' }, h('table', { class: 'risktbl' }, h('tr', {}, ['Potential risk', 'Criticality', 'Your decision'].map((x) => h('th', {}, x))), rows.map((x) => x.tr))) : null,
+      h('div', { class: 'row' }, comment, h('button', { class: 'btn sm pri', onclick: () => go(act, { comment: comment.value }) }, 'Accept'), reject, err));
+  }
+
+  // cards (same bodies as the one-person audit; the answer part is the flow box)
+  function itemCard(it) {
+    const keys = it.u.filter((u) => u[3]).map((u) => it.id + '#' + u[0]);
+    if (it.bg || !keys.some(want)) return null;
+    const c = h('div', { class: 'card' }, ...cardHead(it).filter(Boolean)); let pos = 0;
+    for (const [n, s, e, duty] of it.u) {
+      const lead = it.text.slice(pos, s).trim(); pos = e;
+      const txt = [lead ? lead + ' ' : '', paint(it.text, s, e, [edLayer(it)])];
+      if (duty) { const u = h('div', { class: 'unit' }, h('div', { class: 'ut' }, txt)); const l = LINE.get(it.id + '#' + n); if (l) u.append(flowBox(l)); c.append(u); }
+      else c.append(h('div', { class: 'unit bgu' }, h('div', { class: 'infolbl' }, 'information'), txt));
+    }
+    const tail = it.text.slice(pos).trim(); if (tail) c.append(h('div', { class: 'unit bgu' }, tail));
+    return add(c, renderTables(it), alsoLine(it), edLegend(it), askAbout({ item: it }, cfg.markets));
+  }
+  const pointCard = (p) => (want('P:' + p.id) ? add(h('div', { class: 'card point' }), pointBody(p), flowBox(LINE.get('P:' + p.id), p.grade_hint), askAbout({ point: p }, cfg.markets)) : null);
+  const otherCard = (o) => (want(otherKey(o)) ? add(h('div', { class: 'card other' }), otherBody(o), flowBox(LINE.get(otherKey(o))), askAbout(otherSrc(o), cfg.markets)) : null);
+  const companyCard = (ci) => (want('C:' + ci.cid) ? add(h('div', { class: 'card company' }), h('div', { class: 'chead' }, h('span', { class: 'badge co' }, 'Company item'), ci.ref ? h('span', { class: 'ref' }, ci.ref) : null),
+    ci.title ? h('div', { class: 'ctitle' }, ci.title) : null, h('div', { class: 'text' }, ci.text), flowBox(LINE.get('C:' + ci.cid))) : null);
+
+  const groups = mode === 'points' ? byArea([...selectPoints(DATA, cfg).map((p) => ({ area: p.area, p })), ...selectOthers(DATA, cfg).map((o) => ({ area: o.area, o, it: BYID.get(o.item) }))])
+    : byArea(selectItems(DATA.items, cfg).filter((it) => !it.bg).map((it) => ({ area: it.area, it })));
+  const body = h('div'); let areaCounters = [];
+  const areaText = (keys) => { const d = keys.filter((k) => answers[k]?.a).length, rv = keys.filter((k) => stateOf(answers[k]) === 'reverified').length, my = keys.filter((k) => mineNow(LINE.get(k))).length;
+    return `${d}/${keys.length} answered · ${rv} re-verified${my ? ` · your work ${my}` : ''}`; };
+  function drawBody() {
+    body.replaceChildren(); areaCounters = [];
+    for (const [area, xs] of groups) {
+      const comp = cfg.company_items.filter((c) => c.area === area && (!ui.q || (c.text + c.title + c.ref).toLowerCase().includes(ui.q)));
+      const vis = xs.filter((x) => (x.p ? pointMatches(x.p, ui.q) : matches(x.it, ui.q)));
+      const keys = [...comp.map((c) => 'C:' + c.cid), ...vis.flatMap((x) => (x.p ? ['P:' + x.p.id] : x.o ? [otherKey(x.o)] : x.it.u.filter((u) => u[3]).map((u) => x.it.id + '#' + u[0])))].filter((k) => LINE.has(k));
+      if (!keys.length) continue;
+      const shown = keys.filter(want).length; if (!shown && ui.filter !== 'all') continue;
+      const asg = flow.areas?.[area] || {};
+      const cnt = h('span', { class: 'c' }, areaText(keys)); areaCounters.push([cnt, keys]);
+      const det = h('details', { class: 'area', open: ui.open.has(area) || (!!ui.q && vis.length < 150) });
+      const inner = h('div', { class: 'areabody' });
+      det.append(h('summary', {}, h('span', {}, AREA_NAMES[area] || area, h('span', { class: 'small muted', style: 'font-weight:400' }, asg.dept || asg.answerer ? '  ' + [asg.dept, pname[asg.answerer]].filter(Boolean).join(' – ') : '  not assigned')), cnt), inner);
+      const fill = () => { inner.replaceChildren(); resetLic(); const ov = vis.filter((x) => x.o).map((x) => otherCard(x.o)).filter(Boolean);
+        add(inner, comp.map(companyCard), vis.filter((x) => !x.o).map((x) => (x.p ? pointCard(x.p) : itemCard(x.it))), ov.length ? [otherHeader(), ov] : null);
+        if (!inner.childNodes.length) inner.append(h('p', { class: 'small muted' }, 'Nothing here for this filter.')); };
+      det.addEventListener('toggle', () => { if (det.open) { ui.open.add(area); fill(); } else ui.open.delete(area); });
+      if (det.open) fill();
+      body.append(det);
+    }
+    if (!body.childNodes.length) body.append(h('p', { class: 'muted pad' }, ui.filter === 'mine' ? own ? 'Nothing waiting for you in this audit. Choose "All my points" to see your points.' : 'Nothing waiting for you in this audit. Choose "All points" to see everything.' : 'Nothing for this filter.'));
+  }
+
+  // assign panel (lead auditor of this audit, or HoD): per area the auditor, verifier, re-verifier and their departments
+  // owner 9 Dec: the lead auditor sees the audit's points (text only, no answers) and can give a single point to another person
+  function pointAssign() {
+    const box = h('details', { class: 'panel' }, h('summary', {}, h('b', {}, 'Assign single points (optional)')),
+      h('p', { class: 'small muted' }, 'A point follows its area\'s auditor unless you give it to someone else here.'));
+    for (const ar of [...groups.keys()]) {
+      const ls = lines.filter((l) => l.area === ar); if (!ls.length) continue;
+      const det = h('details', { class: 'area' }, h('summary', {}, h('span', {}, AREA_NAMES[ar] || ar), h('span', { class: 'c' }, String(ls.length))));
+      const body = h('div', { class: 'areabody' }); det.append(body); let done = false;
+      det.addEventListener('toggle', () => { if (!det.open || done) return; done = true;
+        for (const l of ls) { const asg = assigneeOf(flow, l);
+          const s = h('select', { class: 'small', onchange: async () => {
+            const lines2 = { ...(flow.lines || {}) }; if (s.value) lines2[l.key] = { ...(lines2[l.key] || {}), answerer: s.value }; else delete lines2[l.key];
+            if (!gapOk(assignGaps({ ...flow, lines: lines2 }, lines, answers))) { s.value = flow.lines?.[l.key]?.answerer || ''; return; }
+            try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: flow.areas, lines: lines2 }); flow = r.flow; showGaps(r.gaps); } catch (x) { alert(x.message); s.value = flow.lines?.[l.key]?.answerer || ''; }
+          } }, personOpts(doers.filter((p) => p.id !== asg.verifier && p.id !== asg.reverifier), flow.lines?.[l.key]?.answerer, 'area default'));
+          body.append(h('div', { class: 'li' }, h('div', { class: 'small', style: 'flex:1' }, lineTitle(l)), s)); } });
+      box.append(det);
+    }
+    return box;
+  }
+  // saving an assignment that leaves points nobody can verify / re-verify: confirm with the list (the server writes a trail entry)
+  function gapOk(g) {
+    if (!g.length) return true;
+    return confirm('With this assignment some points cannot be finished:\n\n' + g.map((x) => `- ${AREA_NAMES[x.area] || x.area}: ${gapText(x)}`).join('\n')
+      + '\n\nSave anyway? (This is written to the audit trail.)');
+  }
+  function assignPanel() {
+    const areas = [...groups.keys()].filter((ar) => lines.some((l) => l.area === ar));
+    const sel = {}; const err = h('div', { class: 'err small' });
+    const deptSel = (v) => h('select', {}, h('option', { value: '' }, '—'), [...new Set([...T.departments, ...(v ? [v] : [])])].map((d) => h('option', { value: d, selected: d === v }, d)));
+    // picking a person fills an empty department with the person's own department
+    const pick = (v, dsel) => { const s = h('select', { onchange: () => { const p = doers.find((x) => x.id === s.value); if (p?.dept && !dsel.value && T.departments.includes(p.dept)) dsel.value = p.dept; } }, personOpts(doers, v)); return s; };
+    const tb = h('table', { class: 'asg' }, h('tr', {}, ['Area', '# of check points', 'Auditor', 'Auditor dept', 'Verifier', 'Verifier dept', 'Re-verifier', 'Re-verifier dept'].map((x) => h('th', {}, x))));
+    const warn = {}; // red line under an area that cannot be verified / re-verified (same rule code as the server: assignGaps)
+    const draft = () => ({ ...flow, areas: Object.fromEntries(Object.entries(sel).map(([ar, s]) => [ar, Object.fromEntries(Object.entries(s).map(([k, x]) => [k, ['answerer', 'verifier', 'reverifier'].includes(k) ? (x.value || null) : x.value]))])) });
+    const recheck = () => { const g = new Map(assignGaps(draft(), lines, answers).map((x) => [x.area, x]));
+      for (const ar of areas) { const x = g.get(ar); warn[ar].hidden = !x; warn[ar].firstChild.textContent = x ? gapText(x) : ''; } return [...g.values()]; };
+    for (const ar of areas) {
+      const e = flow.areas?.[ar] || {}; const dept = deptSel(e.dept), vdept = deptSel(e.vdept), rdept = deptSel(e.rdept);
+      sel[ar] = { dept, vdept, rdept, answerer: pick(e.answerer, dept), verifier: pick(e.verifier, vdept), reverifier: pick(e.reverifier, rdept) };
+      for (const k of ['answerer', 'verifier', 'reverifier']) sel[ar][k].addEventListener('change', () => recheck());
+      tb.append(h('tr', {}, h('td', {}, AREA_NAMES[ar] || ar), h('td', {}, lines.filter((l) => l.area === ar).length),
+        ['answerer', 'dept', 'verifier', 'vdept', 'reverifier', 'rdept'].map((k) => h('td', {}, sel[ar][k]))));
+      warn[ar] = h('tr', { class: 'gapline', hidden: true }, h('td', { colspan: 8 }, '')); tb.append(warn[ar]);
+    }
+    recheck();
+    const save = h('button', { class: 'btn pri sm', onclick: async () => {
+      err.textContent = '';
+      const areasOut = Object.fromEntries(Object.entries(sel).map(([ar, s]) => [ar, Object.fromEntries(Object.entries(s).map(([k, x]) => [k, x.value]))]));
+      if (!gapOk(recheck())) return;
+      try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: areasOut, lines: flow.lines }); flow = r.flow; showGaps(r.gaps); err.replaceChildren(h('span', { class: 'ok' }, 'Saved ✓')); if (!a.lead_view && !a.hod_view) { counts(); drawBody(); } }
+      catch (x) { err.textContent = x.message; }
+    } }, 'Save assignments');
+    return h('details', { class: 'panel', open: a.lead_view || !Object.keys(flow.areas || {}).length }, h('summary', {}, h('b', {}, 'Assign people and departments')),
+      h('p', { class: 'small muted' }, 'Four-eyes rule: the auditor, the verifier and the re-verifier must be three different people. Leave Verifier / Re-verifier empty to let another person on the team of that area do it (its auditor, or the auditor of one of its points). ',
+        T.departments.length ? '' : 'Add departments on the Team page.'),
+      h('div', { class: 'tbl' }, tb), h('div', { class: 'row', style: 'margin-top:8px' }, save, err));
+  }
+
+  // header: details (HoD can edit while open: lead auditor + site from lists); Audit Assistant, closing, re-open
+  const editable = qa() && open();
+  const fName = h('input', { type: 'text', value: a.name });
+  const siteOpts = [...new Set([...(T.sites || []), ...(a.site ? [a.site] : [])])];
+  const fSite = siteOpts.length ? h('select', {}, h('option', { value: '' }, '—'), siteOpts.map((x) => h('option', { value: x, selected: x === a.site }, x))) : h('input', { type: 'text', value: a.site || '', placeholder: 'Site / plant' });
+  const leads = people.filter((p) => (p.role === 'lead' || p.role === 'qa') && pickable(p, flow.lead));
+  const fLead = h('select', {}, h('option', { value: '' }, flow.lead ? '—' : a.auditor ? a.auditor + ' (typed)' : '—'), leads.map((p) => h('option', { value: p.id, selected: p.id === flow.lead }, p.name + (p.role === 'lead' ? '' : ' (HoD)'))));
+  const fDate = h('input', { type: 'date', value: a.audit_date || '' });
+  for (const f of [fName, fSite, fLead, fDate]) { f.disabled = !editable; f.addEventListener('change', async () => {
+    try { await call('PUT', '/api/audits/' + id, { name: fName.value, site: fSite.value, audit_date: fDate.value, ...(fLead.value ? { lead: fLead.value } : {}) }); msg.textContent = 'Saved ✓'; if (fLead.value) flow.lead = fLead.value; } catch (x) { msg.textContent = 'Not saved: ' + x.message; }
+  }); }
+  const roleName = { qa: 'HoD', lead: 'Lead auditor', member: 'audit team', approver: 'final approver' }[ME.role] || ME.role;
+  const header = h('div', { class: 'panel' }, h('div', { class: 'row' }, h('label', { class: 'f', style: 'flex:2' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site / plant', fSite), h('label', { class: 'f' }, 'Lead auditor', fLead), h('label', { class: 'f' }, 'Date', fDate), msg),
+    mode === 'points' && isBeta() && !a.lead_view ? h('div', { style: 'margin-top:6px' }, betaNote()) : null,
+    h('div', { class: 'small muted', style: 'margin-top:6px' }, 'Template: ', a.template_name, ' · ', mode === 'points' ? 'audit points · ' : 'regulation clauses · ', cfg.markets.map((m) => MARKETS[m].label).join(' · '),
+      ' · ', cfg.plants.length ? cfg.plants.join(', ') : 'general GMP', open() ? '' : ' · CLOSED (read-only)', ' · you: ', ME.name, ' (', roleName, ')'));
+  const gapHold = h('div'); const showGaps = (g) => gapHold.replaceChildren(gapBox(g) || ''); showGaps(a.gaps);
+  header.append(gapHold);
+  // the lead auditor (owner 9 Dec, slide 4): header + the assignment only, no point content
+  if (a.lead_view) {
+    add($app().replaceChildren() || $app(), h('h1', {}, 'Internal audit – lead auditor'), header,
+      h('p', { class: 'notice small' }, 'As lead auditor you assign the auditor, verifier and re-verifier (and their departments) for each area, and you can give single points to another person. Answers, evidence and files are not shown to this role.'),
+      canAssign(ME, flow) && open() ? [assignPanel(), pointAssign()] : h('p', { class: 'small muted' }, open() ? 'You are not the lead auditor of this audit.' : 'This audit is closed.'));
+    return;
+  }
+  // the HoD while the audit is open (owner 10 Dec): header, area assignment and progress per area only; no point list,
+  // answers, exports, print or trail (the server sends none). The Audit Assistant stays (its own results).
+  if (a.hod_view) {
+    const P = a.progress || []; const sum = (k) => P.reduce((n, x) => n + x[k], 0);
+    const prog = h('table', { class: 'asg' }, h('tr', {}, ['Area', 'Points', 'Not answered', 'To verify', 'To re-verify', 'Sent back', 'Re-verified'].map((x) => h('th', {}, x))),
+      P.map((x) => h('tr', {}, h('td', {}, AREA_NAMES[x.area] || x.area), [x.total, x.open, x.answered, x.verified, x.returned, x.reverified].map((n) => h('td', {}, String(n))))),
+      h('tr', {}, h('td', {}, h('b', {}, 'All areas')), ['total', 'open', 'answered', 'verified', 'returned', 'reverified'].map((k) => h('td', {}, h('b', {}, String(sum(k)))))));
+    add($app().replaceChildren() || $app(),
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Internal audit'), h('div', { class: 'row' },
+        mode === 'points' ? h('a', { class: 'btn sm pri', href: '#/assistant/' + id }, 'Audit Assistant') : null,
+        h('a', { class: 'btn sm', href: '#/closing/' + id }, 'Closing readiness'))),
+      header,
+      h('p', { class: 'notice small' }, 'As HoD you assign the areas and follow the progress. The audit points, answers, evidence, files, trail and exports are shown after the audit is closed.'),
+      canAssign(ME, flow) ? assignPanel() : null,
+      h('div', { class: 'panel' }, h('h3', {}, 'Progress per area'), h('div', { class: 'tbl' }, prog)));
+    return;
+  }
+  const closeBox = h('div');
+  const reopenBtn = qa() && !open() ? h('button', { class: 'btn sm', onclick: () => {
+    const why = h('input', { type: 'text', placeholder: 'Why is it re-opened? (required)', style: 'flex:1;min-width:240px' });
+    const err = h('span', { class: 'err small' });
+    closeBox.replaceChildren(h('div', { class: 'panel reasonbox' }, why, h('button', { class: 'btn sm pri', onclick: async () => {
+      try { await call('POST', `/api/audits/${id}/reopen`, { reason: why.value }); location.reload(); } catch (x) { err.textContent = x.message; }
+    } }, 'Re-open audit'), h('button', { class: 'btn sm', onclick: () => closeBox.replaceChildren() }, 'Cancel'), err));
+    why.focus();
+  } }, 'Re-open audit…') : null;
+  const filt = h('select', { onchange: () => { ui.filter = filt.value; drawBody(); } },
+    [...(own ? [['all', 'All my points'], ['mine', 'Waiting for me']] : [['mine', 'My work'], ['all', 'All points']]), ['open', 'Not answered'], ['answered', 'To verify'], ['verified', 'To re-verify'], ['returned', 'Rejected (sent back)'], ['done', 'Re-verified'], ['notmet', 'Not met (conditionally / partially / not)'], ...(own ? [] : [['unassigned', 'Not assigned']])]
+      .map(([v, t]) => h('option', { value: v, selected: v === ui.filter }, t)));
+  const search = h('input', { type: 'search', placeholder: 'Search…', value: focus || '', oninput: () => { ui.q = search.value.trim().toLowerCase(); drawBody(); } });
+  counts(); drawBody();
+  add($app().replaceChildren() || $app(),
+    h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Internal audit'), h('div', { class: 'row' },
+      full && mode === 'points' ? h('a', { class: 'btn sm pri', href: '#/assistant/' + id }, 'Audit Assistant') : null,
+      full ? h('a', { class: 'btn sm', href: '#/closing/' + id }, canClose(ME) && open() ? 'Closing & approval' : open() ? 'Closing readiness' : 'Closing summary') : null,
+      h('a', { class: 'btn sm', href: '#/trail/' + id }, full ? 'Audit trail' : 'Trail of my points'),
+      full ? [h('a', { class: 'btn sm', href: `/api/audits/${id}/export.xlsx` }, 'Export Excel'),
+        h('a', { class: 'btn sm', href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('a', { class: 'btn sm', href: '#/print/' + id }, 'Print')] : null, reopenBtn)),
+    closeBox, header,
+    canAssign(ME, flow) && open() ? assignPanel() : null,
+    h('div', { class: 'sticky' }, h('div', { class: 'row', style: 'justify-content:space-between' }, stat), h('div', { class: 'row', style: 'margin-top:6px' }, h('label', { class: 'small' }, 'Show: ', filt), search)),
+    body);
+}
+const $app = () => document.getElementById('app');
+
+// ---------- audit trail page ----------
+export async function viewTrail(id) {
+  const [a, tr] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/trail`)]);
+  const lines = a.flow ? new Map(auditLines(DATA, a.config).map((l) => [l.key, l])) : new Map();
+  const lname = (k) => { const l = lines.get(k); if (!l) return k; return l.kind === 'point' ? l.point.question : l.kind === 'company' ? 'Company item: ' + (l.company.title || l.company.ref || l.text.slice(0, 60)) : `${l.item.ref} (${l.n})`; };
+  const tb = h('table', {}, h('tr', {}, ['When', 'Who', 'Action', 'Line', 'From → to', 'Details'].map((x) => h('th', {}, x))),
+    tr.map((t) => h('tr', {}, h('td', {}, fmtDate(t.at)), h('td', {}, t.user_name), h('td', {}, t.action), h('td', {}, t.line_key ? lname(t.line_key) : ''),
+      h('td', {}, trailMove(t)), h('td', {}, trailDetail(t.detail)))));
+  $app().replaceChildren(h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')), h('h1', {}, 'Audit trail: ', a.name),
+    h('p', { class: 'small muted' }, `${tr.length} entries. The trail is insert-only: entries are never changed or deleted.`), h('div', { class: 'rep tbl' }, tb));
+}
+
+// ---------- closing summary + final approval (owner 9 Dec 2026, slide 8) ----------
+// Chart: how many points are Not / Conditionally / Partially / Compliant (and N/A, not answered) out of all points. Then
+// every point that is not Compliant with its risk rows and the verifier / re-verifier decisions. HoD or the final approver
+// approves (needs every point decided = re-verified) or rejects with a comment (the audit stays open).
+const CHART = [['Not compliant', 'c-no'], ['Conditionally compliant', 'c-cond'], ['Partially compliant', 'c-part'], ['Compliant', 'c-yes'], ['N/A', 'c-na'], ['Not answered', 'c-open']];
+export function chartBars(counts, total) {
+  return h('div', { class: 'chart', role: 'img', 'aria-label': CHART.map(([k]) => `${k} ${counts[k] || 0}`).join(', ') + ` of ${total}` },
+    CHART.map(([k, cls]) => { const n = counts[k] || 0; const pct = total ? Math.round(1000 * n / total) / 10 : 0;
+      return h('div', { class: 'crow' }, h('span', { class: 'clbl' }, k), h('span', { class: 'ctrack' }, h('span', { class: 'cfill ' + cls, style: `width:${pct}%` })), h('span', { class: 'cval' }, `${n} of ${total} (${pct}%)`)); }));
+}
+// areas nobody can verify / re-verify with the current assignment (lead 9 Dec): server list [{area, verify, reverify}]
+function gapBox(gaps) {
+  if (!gaps?.length) return null;
+  return h('div', { class: 'gapwarn' }, h('b', {}, 'Some points cannot be finished with the current assignment:'),
+    gaps.map((x) => h('div', {}, (AREA_NAMES[x.area] || x.area) + ': ', gapText({ verify: { length: x.verify }, reverify: { length: x.reverify } }))));
+}
+const gapCounts = (g) => g.map((x) => ({ area: x.area, verify: x.verify.length, reverify: x.reverify.length }));
+export async function viewClosing(id) {
+  const [a, c] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/closing`)]);
+  const sign = (b, w) => (b ? h('div', { class: 'small muted' }, `${w}: ${b.name}, ${fmtDate(b.at)}${b.c ? ' – ' + b.c : ''}`) : null);
+  if (c.hod_view) { // HoD, audit open (owner 10 Dec): readiness only; the final approver closes; the results show after closing
+    add($app().replaceChildren() || $app(), h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')),
+      h('h1', {}, 'Closing readiness: ', a.name), gapBox(c.gaps),
+      h('p', { class: 'small' }, [a.site && 'Site: ' + a.site, a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
+      h('div', { class: 'panel' }, h('h3', {}, 'Readiness'),
+        h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified). The final approver can approve and close the audit.' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). The final approver can close the audit when every point is decided.`),
+        c.approver === false ? h('p', { class: 'err' }, 'No final approver: ask your Medhanta administrator to give someone the right "Final approver" (audit.audit.close).') : null,
+        h('p', { class: 'small muted' }, 'The closing summary (result chart and the points not compliant) is shown to the HoD after the audit is closed.')));
+    return;
+  }
+  const items = c.not_met.map((x) => h('div', { class: 'card point' }, h('div', { class: 'chead' }, h('span', { class: 'sbadge s-' + STATUS_CLS(x.a) }, x.a), h('span', { class: 'badge' }, AREA_NAMES[x.area] || x.area),
+    h('span', { class: 'badge stb' }, STATES[x.state])),
+    h('div', { class: 'ctitle' }, x.title),
+    h('div', { class: 'small muted' }, [`Auditor: ${x.auditor || '–'}${x.auditor_dept ? ' (' + x.auditor_dept + ')' : ''}`, x.verifier && `Verifier: ${x.verifier}${x.verifier_dept ? ' (' + x.verifier_dept + ')' : ''}`,
+      x.reverifier && `Re-verifier: ${x.reverifier}${x.reverifier_dept ? ' (' + x.reverifier_dept + ')' : ''}`].filter(Boolean).join(' · ')),
+    x.cond ? h('div', { class: 'small' }, h('b', {}, 'Condition: '), x.cond) : null, x.note ? h('div', { class: 'small' }, h('b', {}, 'Observation: '), x.note) : null,
+    x.ev ? h('div', { class: 'small' }, h('b', {}, 'Evidence seen: '), x.ev) : null,
+    riskView({ risks: x.risks }, [['Verifier', x.ver?.rd], ['Re-verifier', x.rev?.rd]]) || h('div', { class: 'small muted' }, 'No risk rows.'),
+    sign(x.ver, 'Verifier'), sign(x.rev, 'Re-verifier')));
+  const err = h('span', { class: 'err small' }); const comment = h('input', { type: 'text', class: 'note', placeholder: 'Comment (optional to approve, required to reject)', style: 'flex:1;min-width:240px' });
+  const act = async (decision) => { err.textContent = ''; try { await call('POST', `/api/audits/${id}/close`, { decision, comment: comment.value }); viewClosing(id); } catch (x) { err.textContent = x.message; } };
+  const approve = canClose(ME) && a.status !== 'closed' ? h('div', { class: 'panel' }, h('h3', {}, 'Final approval'),
+    h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified). You can approve and close the audit.' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). Approval is possible when every point is decided.`),
+    h('div', { class: 'row' }, comment, h('button', { class: 'btn pri sm', disabled: !c.ready, onclick: () => act('approve') }, 'Approve and close'), h('button', { class: 'btn sm danger', onclick: () => act('reject') }, 'Reject'), err)) : null;
+  add($app().replaceChildren() || $app(), h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit'), h('button', { class: 'btn sm', onclick: () => window.print() }, 'Print')),
+    h('h1', {}, 'Closing summary: ', a.name),
+    gapBox(c.gaps),
+    h('p', { class: 'small' }, [a.site && 'Site: ' + a.site, a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
+    h('div', { class: 'panel' }, h('h3', {}, `Result: ${c.total} points`), chartBars(c.counts, c.total), h('div', { class: 'small muted' }, `Decided (re-verified): ${c.decided} of ${c.total}`)),
+    approve,
+    h('h2', {}, `Points not compliant (${c.not_met.length})`), c.not_met.length ? items : h('p', { class: 'small muted' }, 'Every answered point is Compliant or N/A.'));
+}
+
+// ---------- team page (platform) ----------
+// People, logins and rights are core's (Medhanta): the list is read live from identity (employee_v1 + the audit rights in
+// permission_grant_v1) and shows each person's role. The HoD keeps the department list used in the assignment.
+const CODE_LABEL = { 'audit.template.setup': 'HoD', 'audit.template.finalise': 'lead auditor', 'audit.audit.perform': 'auditor', 'audit.audit.verify': 'verifier / re-verifier', 'audit.audit.close': 'final approver' };
+export async function viewTeam() {
+  const T = await team(); const isQa = qa(); const out = h('div');
+  const pt = h('table', { class: 'asg' }, h('tr', {}, ['Name', isQa ? 'Login' : null, 'Role', 'Rights in Medhanta'].map((x) => x && h('th', {}, x))));
+  for (const p of T.people) pt.append(h('tr', {}, h('td', {}, p.name), isQa ? h('td', {}, p.login) : null, h('td', {}, ROLES[p.role] || p.role || '—'),
+    h('td', { class: 'small' }, (p.codes || []).map((c) => CODE_LABEL[c] || c).join(', '))));
+  add(out, h('div', { class: 'panel' }, h('h3', {}, 'People'), T.people_off ? h('p', { class: 'err' }, T.people_off) : null,
+    T.people.length ? h('div', { class: 'tbl' }, pt) : h('p', { class: 'small muted' }, 'Nobody has a Medhanta CLEAR right yet.'),
+    h('p', { class: 'small muted' }, 'People, logins and rights are managed in Medhanta. Ask your administrator to add someone or change a right. Site: ', (T.sites || []).join(', '))));
+  if (isQa) {
+    const dn = h('input', { type: 'text', placeholder: 'e.g. Production, QC, Warehouse' }); const msg = h('span', { class: 'small' });
+    const go = async (m, name) => { try { await call(m, '/api/team/departments', { name }); viewTeam(); } catch (x) { msg.replaceChildren(h('span', { class: 'err' }, x.message)); } };
+    out.append(h('div', { class: 'panel' }, h('h3', {}, 'Departments'), h('div', { class: 'chips' }, T.departments.map((d) => h('span', { class: 'chip' }, d, ' ',
+      h('button', { class: 'btn sm', title: 'Remove', onclick: () => go('DELETE', d) }, '✕')))),
+    h('div', { class: 'row', style: 'margin-top:8px' }, dn, h('button', { class: 'btn sm pri', onclick: () => { if (dn.value.trim()) go('POST', dn.value); } }, 'Add department'), msg)));
+  } else if (T.departments.length) out.append(h('div', { class: 'panel' }, h('h3', {}, 'Departments'), h('p', { class: 'small' }, T.departments.join(', '))));
+  $app().replaceChildren(h('h1', {}, 'Team'), h('p', { class: 'small muted' }, 'HoD: makes checklists, starts audits and picks the lead auditor. Lead auditor: assigns people and departments (sees no point content). Audit team: answers, verifies and re-verifies what is assigned. Final approver: approves and closes audits.'), out);
+}

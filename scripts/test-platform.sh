@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Platform tests (PL-01, PL-07, PL-08): a throwaway postgres:17 container (tmpfs, removed afterwards), set up like the
 # platform's init.sh (cluster.sql + database.sql per database), the audit migrations applied as audit_owner, stand-ins
-# for identity and master_data, then node --test test/platform/platform.test.js. Never touches any other database.
+# for identity (employee_v1 + permission_grant_v1) and master_data, then node --test: platform.test.js first (it checks
+# the migrations on the fresh database), then the other test/platform/*.test.js one file at a time (low concurrency: a
+# busy server). PGTEST_ONLY="<file> ..." runs platform.test.js + those files. Never touches any other database.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NAME=audit-pgtest
@@ -27,3 +29,6 @@ psql_ -d postgres -c "alter role audit_app login password '$APW'"
 export PGTEST_SU="postgres://postgres:$PW@127.0.0.1:$PORT"
 export PGTEST_APP="postgres://audit_app:$APW@127.0.0.1:$PORT"
 node --no-warnings --test --test-concurrency=1 test/platform/platform.test.js
+rest=$(ls test/platform/*.test.js | grep -v '/platform.test.js$')
+[ -n "${PGTEST_ONLY:-}" ] && rest=$(for f in $PGTEST_ONLY; do echo "test/platform/$f"; done)
+node --no-warnings --test --test-concurrency=1 $rest

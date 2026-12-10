@@ -3,20 +3,24 @@
   "database": "audit",
   "permissions": [
     {
-      "code": "audit.view",
-      "label": "See templates, audits and exports"
+      "code": "audit.template.setup",
+      "label": "HoD: make template shells, start audits, assign areas, re-open audits"
     },
     {
-      "code": "audit.template.edit",
-      "label": "Create, edit and delete checklist templates"
+      "code": "audit.template.finalise",
+      "label": "Lead auditor: set the points of templates handed to him, finalise them, assign his audits"
     },
     {
       "code": "audit.audit.perform",
-      "label": "Start audits and record answers, observations and findings"
+      "label": "Audit team: answer the audit points assigned to him (auditor)"
+    },
+    {
+      "code": "audit.audit.verify",
+      "label": "Audit team: verify and re-verify audit points (verifier, re-verifier)"
     },
     {
       "code": "audit.audit.close",
-      "label": "Close, re-open and delete audits"
+      "label": "Final approver: approve or reject the closure of audits"
     }
   ],
   "signon": {
@@ -25,7 +29,8 @@
   "publishes": [],
   "reads": {
     "identity": [
-      "employee_v1"
+      "employee_v1",
+      "permission_grant_v1"
     ],
     "master_data": [
       "room_v1",
@@ -34,7 +39,7 @@
     ]
   },
   "source": {
-    "repo": "https://github.com/maglesT/audit-insp-syste",
+    "repo": "https://github.com/Medhanta-Digipartner/audit-insp-syste",
     "commit": "TBD"
   }
 }

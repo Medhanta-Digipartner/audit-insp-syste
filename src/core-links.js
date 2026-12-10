@@ -43,7 +43,20 @@ export function coreLinks({ identityUrl, masterDataUrl }) {
       return rows.map((r) => norm(kind, r));
     });
   }
+  // People holding this product's codes (identity report.permission_grant_v1 + employee_v1, the Recruitment pattern):
+  // [{ id, login, name, active, codes }]. ids = only these employees (also inactive ones, for the write-time check).
+  async function holders({ ids = null, activeOnly = true } = {}) {
+    if (!pools.identity) throw new ConnectionOff('identity');
+    return read('identity', async (sql) => (await sql`select e.id::text, e.login, e.full_name, e.active,
+        coalesce(array_agg(g.code order by g.code) filter (where g.code is not null), '{}') as codes
+      from report.employee_v1 e left join report.permission_grant_v1 g on g.employee_id = e.id and g.product = 'audit'
+      where ${ids ? sql`e.id = any(${ids}::uuid[])` : sql`exists (select from report.permission_grant_v1 x where x.employee_id = e.id and x.product = 'audit')`}
+        ${activeOnly ? sql`and e.active` : sql``}
+      group by e.id, e.login, e.full_name, e.active order by e.full_name limit 2000`)
+      .map((r) => ({ id: r.id, login: r.login, name: r.full_name, active: r.active, codes: r.codes })));
+  }
   return {
+    holders,
     linked: (kind) => !!pools[KINDS[kind].provider],
     status: () => ({ identity: !!pools.identity, master_data: !!pools['master data'] }),
     search: (kind, q) => query(kind, { q }),

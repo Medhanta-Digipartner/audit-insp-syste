@@ -2,81 +2,19 @@
 // init.sh; identity / master_data stand-ins with core's report view columns; a stand-in core OIDC provider over HTTP).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import postgres from 'postgres';
-import { migrate } from '../../db/migrate.js';
+import { startPlatform, core, jwt, appDb, sqlstate, CODES } from './harness.js';
 
-const SU = process.env.PGTEST_SU, APP = process.env.PGTEST_APP;
-if (!SU || !APP) throw new Error('run scripts/test-platform.sh');
-const su = (db) => postgres(`${SU}/${db}`, { max: 1, onnotice: () => {} });
-const appDb = (db) => postgres(`${APP}/${db}`, { max: 1, onnotice: () => {} });
-const sqlstate = async (q) => { try { await q; return 'ok'; } catch (e) { return e.code; } };
-const listen = (srv) => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${srv.address().port}`)));
-
-// ---------- stand-in core: OIDC code flow + PKCE, /me with the permissions claim, refresh, JWKS, session end ----------
-const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' };
-const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-const jwt = (payload, key = privateKey, kid = 'k1') => {
-  const h = b64({ alg: 'RS256', kid, typ: 'JWT' }), p = b64(payload);
-  return `${h}.${p}.${crypto.sign('sha256', Buffer.from(`${h}.${p}`), key).toString('base64url')}`;
-};
-const core = { people: new Map(), current: null, codes: new Map(), tokens: new Map(), refresh: new Map(), secret: 's3cret', redirect: '' };
-const coreSrv = http.createServer(async (req, res) => {
-  const u = new URL(req.url, 'http://x');
-  const body = await new Promise((ok) => { let s = ''; req.on('data', (c) => { s += c; }); req.on('end', () => ok(new URLSearchParams(s))); });
-  const json = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
-  if (u.pathname === '/oidc/auth') {
-    const q = u.searchParams; const who = core.people.get(core.current);
-    assert.equal(q.get('scope'), 'openid profile permissions'); assert.equal(q.get('code_challenge_method'), 'S256'); assert.equal(q.get('client_id'), 'audit');
-    if (!who) { res.writeHead(200); return res.end('sign in'); }
-    const code = crypto.randomBytes(8).toString('hex');
-    core.codes.set(code, { sub: who.sub, challenge: q.get('code_challenge'), redirect: q.get('redirect_uri') });
-    res.writeHead(302, { location: `${q.get('redirect_uri')}?${new URLSearchParams({ code, state: q.get('state') })}` }); return res.end();
-  }
-  const issue = (sub) => {
-    const at = crypto.randomBytes(8).toString('hex'), rt = crypto.randomBytes(8).toString('hex');
-    core.tokens.set(at, sub); core.refresh.set(rt, sub);
-    return { access_token: at, refresh_token: rt, id_token: jwt({ iss: core.issuer, sub, aud: 'audit', auth_time: Math.floor(Date.now() / 1000) }) };
-  };
-  if (u.pathname === '/oidc/token') {
-    if (req.headers.authorization !== 'Basic ' + Buffer.from('audit:' + core.secret).toString('base64')) return json(401, { error: 'invalid_client' });
-    if (body.get('grant_type') === 'authorization_code') {
-      const c = core.codes.get(body.get('code')); core.codes.delete(body.get('code'));
-      const ok = c && crypto.createHash('sha256').update(body.get('code_verifier') || '').digest('base64url') === c.challenge && c.redirect === body.get('redirect_uri');
-      return ok ? json(200, issue(c.sub)) : json(400, { error: 'invalid_grant' });
-    }
-    if (body.get('grant_type') === 'refresh_token') {
-      const sub = core.refresh.get(body.get('refresh_token')); const p = [...core.people.values()].find((x) => x.sub === sub);
-      // core refuses a renewal for a deactivated person or one with no permission left in the product
-      if (!p || !p.active || !p.permissions.length) return json(400, { error: 'invalid_grant' });
-      return json(200, issue(sub));
-    }
-  }
-  if (u.pathname === '/oidc/me') {
-    const sub = core.tokens.get((req.headers.authorization || '').replace('Bearer ', ''));
-    const p = [...core.people.values()].find((x) => x.sub === sub);
-    return p ? json(200, { sub, name: p.name, preferred_username: p.login, permissions: p.permissions }) : json(401, {});
-  }
-  if (u.pathname === '/oidc/jwks') return json(200, { keys: [jwk] });
-  json(404, {});
-});
-
-let base = '', server, deps, idSu, mdSu, auditSu;
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-pl-'));
-const ids = {};
+let P, base, deps, idSu, mdSu, auditSu, ids, person, browser, as;
 test.before(async () => {
-  core.issuer = (await listen(coreSrv)) + '/oidc';
-  assert.deepEqual(await migrate(`${SU}/audit`, { role: 'audit_owner' }), ['0001_init.sql', '0002_withdraw_audits.sql']);
-  assert.deepEqual(await migrate(`${SU}/audit`, { role: 'audit_owner' }), [], 'second run: up to date');
-  idSu = su('identity'); mdSu = su('master_data'); auditSu = su('audit');
-  // What apply does for a licensed product: its links switched on through the platform's own function.
-  await idSu`select platform.set_link('audit_app', array['employee_v1'], true, 'CC-A1', 'audit reads employees')`;
-  await mdSu`select platform.set_link('audit_app', array['room_v1', 'equipment_v1', 'product_v1'], true, 'CC-A2', 'audit reads master data')`;
+  P = await startPlatform('');
+  ({ base, deps, idSu, mdSu, auditSu, ids, person, browser, as } = P);
+  assert.deepEqual(P.applied, ['0001_init.sql', '0002_withdraw_audits.sql', '0003_roles_flow.sql'], 'this file runs first on the fresh database');
+  const { migrate } = await import('../../db/migrate.js');
+  assert.deepEqual(await migrate(`${process.env.PGTEST_SU}/audit`, { role: 'audit_owner' }), [], 'second run: up to date');
   for (const [k, login, name, active] of [['ann', 'ann', 'Ann Auditor', true], ['bob', 'bob', 'Bob Auditee', true], ['old', 'old', 'Old Leaver', false]]) {
     ids[k] = (await idSu`insert into employee (login, full_name, active) values (${login}, ${name}, ${active}) returning id::text`)[0].id;
   }
@@ -84,50 +22,11 @@ test.before(async () => {
     ['prod', 'product', 'P-1', 'Paracetamol 500 mg tablets', true], ['eqOld', 'equipment', 'EQ-0', 'Retired blender', false]]) {
     ids[k] = (await mdSu`insert into item (kind, code, name, active) values (${kind}, ${code}, ${name}, ${active}) returning id::text`)[0].id;
   }
-  Object.assign(process.env, { AUDIT_DATABASE_URL: `${APP}/audit`, IDENTITY_DATABASE_URL: `${APP}/identity`, MASTER_DATA_DATABASE_URL: `${APP}/master_data`,
-    OIDC_ISSUER: core.issuer, OIDC_CLIENT_SECRET: core.secret, OIDC_REDIRECT_URI: 'http://placeholder/cb', COOKIE_SECURE: 'false', SITE_NAME: 'Pune plant',
-    WEB_ASK_FLAG: path.join(tmp, 'ask-enabled') });
-  fs.writeFileSync(process.env.WEB_ASK_FLAG, 'on'); // must be ignored on the platform
-  // the redirect URI needs the port: start, then point the client at it
-  const { start } = await import('../../server.js');
-  const pre = http.createServer(); base = await listen(pre); pre.close();
-  process.env.OIDC_REDIRECT_URI = `${base}/cb`;
-  ({ server, deps } = await start());
-  await new Promise((r) => server.listen(Number(new URL(base).port), '127.0.0.1', r));
 });
-test.after(async () => {
-  server?.close(); coreSrv.close();
-  await idSu?.end(); await mdSu?.end(); await auditSu?.end(); fs.rmSync(tmp, { recursive: true });
-});
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-pl-'));
+test.after(async () => { await P?.close(); fs.rmSync(tmp, { recursive: true }); });
 
-/** A browser: cookie jar per origin; follows redirects through the stand-in core. */
-function browser() {
-  const jars = new Map();
-  async function go(url, init = {}) {
-    const o = new URL(url).origin; const jar = jars.get(o) || new Map(); jars.set(o, jar);
-    const r = await fetch(url, { ...init, redirect: 'manual', headers: { ...(init.headers || {}), cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; ') } });
-    for (const c of r.headers.getSetCookie()) { const [kv] = c.split(';'); const i = kv.indexOf('='); const k = kv.slice(0, i), v = kv.slice(i + 1); if (!v || /Max-Age=0/i.test(c)) jar.delete(k); else jar.set(k, v); }
-    return r;
-  }
-  async function signIn() {
-    let r = await go(`${base}/login`);
-    for (let i = 0; i < 5 && r.headers.get('location'); i++) r = await go(new URL(r.headers.get('location'), base).href);
-    return { status: r.status, body: await r.text(), url: r.url };
-  }
-  const api = async (method, p, body) => {
-    const r = await go(base + p, { method, headers: { 'X-Requested-With': 'mac', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
-    return { status: r.status, json: r.headers.get('content-type')?.includes('json') ? await r.json() : null, r };
-  };
-  return { signIn, api, go, jars };
-}
-async function person(login, permissions, name = 'Name of ' + login) {
-  const sub = ids[login] || crypto.randomUUID();
-  core.people.set(login, { sub, login, name, permissions, active: true });
-  core.current = login;
-  const b = browser(); const r = await b.signIn(); b.first = r; b.sub = sub;
-  return b;
-}
-const ALL = ['audit.view', 'audit.template.edit', 'audit.audit.perform', 'audit.audit.close'];
+const ALL = CODES.qa; // the HoD: templates, audits (one-person audits are the HoD's only)
 const CFG = { markets: ['india'], plants: ['oral-solid'] };
 async function newAudit(b) {
   const t = (await b.api('POST', '/api/templates', { name: 'T', config: CFG })).json.id;
@@ -135,10 +34,11 @@ async function newAudit(b) {
 }
 
 test('PL-01 sign-on through core (code flow + PKCE): permissions only from the claim; none = no entry', async () => {
-  const b = await person('ann', ['audit.view', 'audit.audit.perform', 'other.product.code']);
+  const b = await person('ann', ['audit.view', 'audit.audit.perform', 'other.product.code'], 'Name of ann');
   const me = (await b.api('GET', '/api/me')).json;
   assert.equal(me.mode, 'platform'); assert.equal(me.name, 'Name of ann'); assert.equal(me.company, 'Pune plant');
-  assert.deepEqual(me.permissions, ['audit.view', 'audit.audit.perform'], 'only this product\'s codes count');
+  assert.deepEqual(me.permissions, ['audit.audit.perform'], 'only this product\'s known codes count');
+  assert.equal(me.role, 'member'); assert.equal(me.id, ids.ann, 'the core employee id');
   assert.deepEqual(me.links, { identity: true, master_data: true });
   const n = await person('nobody', []);
   assert.equal(n.first.status, 403); assert.match(n.first.body, /no right to use Medhanta CLEAR/);
@@ -153,51 +53,73 @@ test('PL-01 sign-on through core (code flow + PKCE): permissions only from the c
   assert.equal((await b.go(base + '/data/items.json')).status, 200);
 });
 
-test('PL-01 each action checks its permission on the server', async () => {
+test('PL-01 each action checks its permission on the server (one role per person, from the codes)', async () => {
   const admin = await person('adm', ALL); const aid = await newAudit(admin);
   const tid = (await admin.api('GET', '/api/templates')).json[0].id;
-  const view = await person('v1', ['audit.view']);
-  assert.equal((await view.api('GET', '/api/templates')).status, 200);
-  assert.equal((await view.api('GET', `/api/audits/${aid}/export.xlsx`)).status, 200);
-  assert.equal((await view.api('POST', '/api/templates', { name: 'x', config: CFG })).status, 403);
-  assert.equal((await view.api('PUT', '/api/audits/' + aid, { answers: {} })).status, 403);
-  const ed = await person('e1', ['audit.template.edit']);
-  assert.equal((await ed.api('PUT', '/api/templates/' + tid, { name: 'T2', config: CFG })).status, 200);
-  assert.equal((await ed.api('POST', '/api/audits', { template_id: tid })).status, 403);
-  const perf = await person('p1', ['audit.audit.perform']);
-  assert.equal((await perf.api('PUT', '/api/audits/' + aid, { answers: {}, name: 'renamed' })).status, 200);
-  assert.equal((await perf.api('PUT', '/api/audits/' + aid, { status: 'closed' })).status, 403);
-  assert.equal((await perf.api('DELETE', '/api/audits/' + aid)).status, 403);
-  assert.equal((await perf.api('DELETE', '/api/templates/' + tid)).status, 403);
-  const closer = await person('c1', ['audit.audit.close']);
-  assert.equal((await closer.api('PUT', '/api/audits/' + aid, { status: 'closed', name: 'not allowed to rename' })).status, 200);
-  const a = (await closer.api('GET', '/api/audits/' + aid)).json;
-  assert.equal(a.status, 'closed'); assert.equal(a.name, 'renamed', 'close-only right changes the status only');
-  assert.equal((await perf.api('PUT', '/api/audits/' + aid, { answers: {} })).status, 409, 'closed audit is read-only');
-  assert.equal((await closer.api('PUT', '/api/audits/' + aid, { answers: {} })).status, 403);
+  // the role a person gets from his codes (select.js roleOf): HoD > final approver > lead auditor > audit team
+  for (const [k, codes, role] of [['r1', ['audit.audit.perform'], 'member'], ['r2', ['audit.audit.verify'], 'member'], ['r3', ['audit.template.finalise', 'audit.audit.perform'], 'lead'],
+    ['r4', ['audit.audit.close', 'audit.audit.perform'], 'approver'], ['r5', ['audit.template.setup', 'audit.audit.close'], 'qa']])
+    assert.equal((await (await person(k, codes)).api('GET', '/api/me')).json.role, role, codes.join(' + '));
+  const perf = await person('p1', CODES.member); const lead = await person('l1', CODES.lead); const ap = await person('c1', CODES.approver);
+  for (const [b, who] of [[perf, 'member'], [lead, 'lead'], [ap, 'approver']]) {
+    assert.equal((await b.api('POST', '/api/templates', { name: 'x', config: CFG })).status, 403, who + ' template');
+    assert.equal((await b.api('POST', '/api/audits', { template_id: tid })).status, 403, who + ' start');
+    // one-person audits (before round 1): the HoD's only, need to know = 404
+    for (const [m, body] of [['GET'], ['PUT', { answers: {}, name: 'renamed' }], ['DELETE', { reason: 'x' }]]) assert.equal((await b.api(m, '/api/audits/' + aid, body)).status, 404, `${who} ${m}`);
+    assert.equal((await b.api('DELETE', '/api/templates/' + tid)).status, who === 'lead' ? 404 : 403, who + ' delete template');
+  }
+  assert.equal((await perf.api('GET', '/api/templates')).status, 403);
+  assert.equal((await admin.api('PUT', '/api/audits/' + aid, { answers: {}, name: 'renamed' })).status, 200);
+  assert.equal((await admin.api('PUT', '/api/audits/' + aid, { status: 'closed' })).status, 200);
+  assert.equal((await admin.api('PUT', '/api/audits/' + aid, { answers: {} })).status, 409, 'closed audit is read-only');
   // the audit trail records who did it (insert-only)
   const tr = await auditSu`select action, user_name from audit_trail where object_type = 'audit' and object_id = ${aid} order by id`;
   assert.deepEqual(tr.map((x) => x.action), ['audit.create', 'audit.header', 'audit.close']);
-  assert.equal(tr[2].user_name, 'Name of c1');
+  assert.equal(tr[2].user_name, 'User adm');
+});
+
+test('PL-08 people and their rights come from core (employee_v1 + permission_grant_v1); cut link = connection off', async () => {
+  const h = await person('ph', CODES.qa); const m = await person('pm', CODES.member); await person('pl', CODES.lead);
+  const other = await person('po', ['logbook.entry.write']); assert.equal(other.first.status, 403, 'codes of another product only: no entry');
+  const t = (await h.api('GET', '/api/team')).json;
+  const by = (k) => t.people.find((x) => x.id === ids[k]);
+  assert.equal(by('pm').role, 'member'); assert.deepEqual(by('pm').codes, ['audit.audit.perform', 'audit.audit.verify']); assert.equal(by('pl').role, 'lead');
+  assert.equal(by('po'), undefined, 'no audit code: not in the team'); assert.equal(by('old'), undefined);
+  assert.equal(by('pm').login, 'pm', 'the HoD sees logins');
+  assert.equal((await m.api('GET', '/api/team')).status, 403, 'Team: HoD + lead auditor');
+  // a right taken away in core: gone from the team at once (read live), and refused at the next write
+  await P.grant(ids.pm, []);
+  assert.equal((await h.api('GET', '/api/team')).json.people.find((x) => x.id === ids.pm), undefined);
+  await P.grant(ids.pm, CODES.member);
+  await idSu`select platform.set_link('audit_app', array['employee_v1', 'permission_grant_v1'], false, 'CC-A5', 'cut for test')`;
+  try {
+    const c = await h.api('GET', '/api/team');
+    assert.equal(c.status, 200); assert.deepEqual(c.json.people, []); assert.match(c.json.people_off, /Connection to identity is off/);
+    const tid = (await h.api('POST', '/api/templates', { name: 'Cut', config: CFG, lead: ids.pl })); assert.equal(tid.status, 503, 'a new pick needs the link');
+    assert.match(tid.json.error, /Connection to identity is off/);
+  } finally {
+    await idSu`select platform.set_link('audit_app', array['employee_v1', 'permission_grant_v1'], true, 'CC-A6', 'restored')`;
+  }
+  assert.equal((await h.api('POST', '/api/templates', { name: 'Linked', config: CFG, lead: ids.pl })).status, 200);
 });
 
 test('PL-01 permissions are renewed from core: a revoked right ends the session; core logout ends it at once', async () => {
-  const b = await person('rv', ['audit.view']);
-  assert.equal((await b.api('GET', '/api/templates')).status, 200);
+  const b = await person('rv', ['audit.audit.perform']);
+  assert.equal((await b.api('GET', '/api/audits')).status, 200);
   core.people.get('rv').permissions = [];
-  assert.equal((await b.api('GET', '/api/templates')).status, 200, 'within the renewal interval');
+  assert.equal((await b.api('GET', '/api/audits')).status, 200, 'within the renewal interval');
   await auditSu`update sessions set checked_at = now() - interval '6 minutes'`;
-  assert.equal((await b.api('GET', '/api/templates')).status, 401, 'renewal refused by core: session ended');
+  assert.equal((await b.api('GET', '/api/audits')).status, 401, 'renewal refused by core: session ended');
   // a granted right arrives at the next renewal
-  const g = await person('gr', ['audit.view']);
-  core.people.get('gr').permissions = ['audit.view', 'audit.template.edit'];
+  const g = await person('gr', ['audit.audit.perform']);
+  core.people.get('gr').permissions = ['audit.audit.perform', 'audit.audit.verify'];
   await auditSu`update sessions set checked_at = now() - interval '6 minutes'`;
-  assert.deepEqual((await g.api('GET', '/api/me')).json.permissions, ['audit.view', 'audit.template.edit']);
+  assert.deepEqual((await g.api('GET', '/api/me')).json.permissions, ['audit.audit.perform', 'audit.audit.verify']);
   // idle sessions end
   await auditSu`update sessions set last_seen_at = now() - interval '16 minutes' where user_id = (select id from users where login = 'gr')`;
   assert.equal((await g.api('GET', '/api/me')).status, 401);
   // back-channel logout (OIDC Back-Channel Logout 1.0)
-  const x = await person('bc', ['audit.view']);
+  const x = await person('bc', ['audit.audit.perform']);
   const tok = (o = {}) => jwt({ iss: core.issuer, aud: 'audit', iat: Math.floor(Date.now() / 1000), sub: x.sub, jti: crypto.randomUUID(), events: { 'http://schemas.openid.net/event/backchannel-logout': {} }, ...o });
   const post = (t) => fetch(base + '/backchannel-logout', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ logout_token: t }) });
   assert.equal((await post(tok({ iss: 'http://evil' }))).status, 400);
@@ -206,7 +128,7 @@ test('PL-01 permissions are renewed from core: a revoked right ends the session;
   assert.equal((await post(tok())).status, 200);
   assert.equal((await x.api('GET', '/api/me')).status, 401);
   // logout here sends the browser to core's session end
-  const y = await person('lo', ['audit.view']);
+  const y = await person('lo', ['audit.audit.perform']);
   const out = (await y.api('POST', '/api/logout')).json;
   assert.match(out.logoutUrl, /\/oidc\/session\/end\?id_token_hint=/);
   assert.equal((await y.api('GET', '/api/me')).status, 401);
@@ -333,52 +255,12 @@ test('MED-11 PL-06: audit_app cannot delete an audit; withdrawal keeps it with s
 });
 
 test('platform: health endpoint; Ask is off even with the flag file; no internal texts in the data', async () => {
-  const h = await (await fetch(base + '/api/health')).json();
+  const h = await (await fetch(base + '/api/health')).json(); // Ask, risk, SOP finder and the Audit Assistant: off in round 1
   assert.equal(h.status, 'ok'); assert.equal(h.db, 'ok'); assert.equal(h.mode, 'platform');
-  const b = await person('ann', ['audit.view']);
+  const b = await person('ann', CODES.member);
   assert.equal((await b.api('GET', '/api/me')).json.ask, false);
   assert.equal((await b.api('POST', '/api/ask', { question: 'water for injection?' })).json.status, 'unavailable');
   assert.ok(deps.mode === 'platform');
+  const me = (await b.api('GET', '/api/me')).json; assert.deepEqual([me.fix, me.risk, me.auto, me.sop], [false, false, false, false]);
 });
-
-// Browser run (PGTEST_E2E=1; uses playwright-core + Chromium already on the server, read-only): sign in through core,
-// pick auditor / equipment from Medhanta, rights hide buttons.
-test('PL-01 PL-07 browser: sign-in through core, pickers from Medhanta, buttons follow the rights', { skip: !process.env.PGTEST_E2E }, async () => {
-  const { createRequire } = await import('node:module');
-  const { chromium } = createRequire(process.env.PW_MODULES || './node_modules/')('playwright-core');
-  const admin = await person('ann', ALL); const aid = await newAudit(admin);
-  core.current = 'ann';
-  const br = await chromium.launch(); const pg = await br.newPage({ viewport: { width: 390, height: 800 } });
-  const errs = []; pg.on('pageerror', (e) => errs.push(e.message)); pg.on('console', (m) => m.type() === 'error' && !/401/.test(m.text()) && errs.push(m.text()));
-  try {
-    await pg.goto(base + '/#/audit/' + aid);
-    await pg.waitForSelector('a[href="/login"]'); await pg.click('a[href="/login"]');
-    await pg.waitForSelector('.hdrpick');
-    assert.ok((await pg.inputValue('.panel input[disabled]')).includes('Pune plant'), 'site from the platform, read-only');
-    const ins = pg.locator('.hdrpick input[type=search]');
-    await ins.nth(0).fill('Ann'); await pg.locator('.pickres button', { hasText: 'Ann' }).first().click();
-    await pg.locator('details.area summary').first().click();
-    await pg.locator('.linkbtn').first().click();
-    await pg.locator('.links select').first().selectOption('equipment');
-    await pg.locator('.links input[type=search]').first().fill('EQ'); await pg.locator('.links .pickres button', { hasText: 'EQ-7' }).click();
-    await pg.locator('.ans button.No').first().click();
-    await pg.waitForSelector('text=Saved ✓', { timeout: 10000 });
-    const a = (await admin.api('GET', '/api/audits/' + aid)).json;
-    assert.equal(a.header.auditors[0].id, ids.ann);
-    assert.ok(Object.values(a.answers).some((v) => v.links?.some((l) => l.id === ids.eq && l.code === 'EQ-7')));
-    assert.equal(await pg.locator('nav a[href="#/ask"]').count(), 0, 'no Ask on the platform');
-    await pg.screenshot({ path: path.join(process.env.PGTEST_SHOTS || tmp, 'platform-audit.png') });
-    // a view-only person: no New template / Start audit / Delete; answers disabled
-    await pg.evaluate(() => fetch('/api/logout', { method: 'POST', headers: { 'X-Requested-With': 'mac' } }));
-    core.people.set('viewer', { sub: crypto.randomUUID(), login: 'viewer', name: 'Vera Viewer', permissions: ['audit.view'], active: true }); core.current = 'viewer';
-    await pg.goto(base + '/login'); await pg.waitForSelector('text=Templates');
-    assert.equal(await pg.locator('text=+ New template').count(), 0);
-    assert.equal(await pg.locator('button:has-text("Start audit")').count(), 0);
-    assert.equal(await pg.locator('button:has-text("Delete")').count(), 0);
-    await pg.goto(base + '/#/audit/' + aid); await pg.waitForSelector('.hdrpick');
-    await pg.locator('details.area summary').first().click();
-    assert.ok(await pg.locator('.ans button').first().isDisabled());
-    assert.equal(await pg.locator('button:has-text("Close audit")').isVisible(), false);
-    assert.deepEqual(errs, []);
-  } finally { await br.close(); }
-});
+// The browser run (PGTEST_E2E=1) is test/platform/e2e.test.js.

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import PdfPrinter from 'pdfmake';
-import { MARKETS, AREA_NAMES, ANSWERS, POS, NEG, modeOf, auditLines, lineStats } from '../public/select.js';
+import { MARKETS, AREA_NAMES, ANSWERS, POS, NEG, NOT_MET, FLOW_ANSWERS, STATES, modeOf, auditLines, lineStats, flowStats, assigneeOf, stateOf, riskText, trailDetail, trailMove } from '../public/select.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const font = (f) => path.join(ROOT, 'fonts', f);
@@ -22,7 +22,9 @@ const evText = (ev) => [].concat(ev || []).map((e) => (typeof e === 'string' ? e
  *  (web/ demo: Medhanta Audit Checklist; platform/: Medhanta CLEAR). */
 export function auditPdf(DATA, a, { printedBy = '', product = 'Medhanta Audit Checklist' } = {}) {
   const ITEM = new Map(DATA.items.map((x) => [x.id, x]));
-  const cfg = a.config; const ans = a.answers || {}; const mode = modeOf(cfg); const A = ANSWERS[mode];
+  // a.flow (internal audit flow, 29 Nov 2026; web/ first, platform/ round 1 on 10 Dec): 5-status set, condition, evidence, risks,
+  // who answered / verified / re-verified per line, and the audit trail at the end (a.trail, a.people {id: name}).
+  const cfg = a.config; const ans = a.answers || {}; const mode = modeOf(cfg); const fl = a.flow || null; const A = fl ? FLOW_ANSWERS : ANSWERS[mode];
   const beta = mode === 'points' && DATA.points_status === 'beta';
   const lines = auditLines(DATA, cfg); const s = lineStats(lines, ans);
   const pointRefs = (p) => [...new Set(p.clauses.map((c) => ITEM.get(c.item)?.ref).filter(Boolean))];
@@ -41,9 +43,14 @@ export function auditPdf(DATA, a, { printedBy = '', product = 'Medhanta Audit Ch
       else if (l.kind === 'unit') { ref = l.item.ref + (l.item.refs?.length ? '\nAlso: ' + l.item.refs.join(' · ') : ''); text = l.text; }
       else { ref = pointRefs(l.point).join('\n'); text = (l.point.modality === 'should' ? '(Recommended) ' : '') + l.point.question + (l.point.verify ? '\nVerify: ' + l.point.verify : '') + (l.point.evidence?.length ? '\nEvidence: ' + evText(l.point.evidence) : ''); }
       const names = (v.links || []).map((x) => `${KIND_LABEL[x.kind] || x.kind}: ${refLabel(x)}`).join('; ');
-      const fill = POS.has(v.a) ? '#e4f5ea' : NEG.has(v.a) ? '#fdebe9' : null;
-      body.push([{ text: ref, style: 'ref' }, text, { text: (v.a || '–') + (v.grade ? ` (${v.grade})` : ''), fillColor: fill, bold: !!v.a },
-        [v.note, names && 'Names: ' + names].filter(Boolean).join('\n')]);
+      const fill = POS.has(v.a) ? '#e4f5ea' : NEG.has(v.a) ? '#fdebe9' : NOT_MET.has(v.a) ? '#fff3d6' : null;
+      const by = (b, w) => b && `${w}: ${b.name}, ${b.at.slice(0, 16).replace('T', ' ')}${b.c ? ' – ' + b.c : ''}`;
+      const g = fl ? assigneeOf(fl, l) : null;
+      const flowNote = fl ? [v.ev && 'Evidence: ' + v.ev, v.note && 'Observation: ' + v.note, v.risks?.length && 'Risks:\n' + riskText(v.risks),
+        ...[['Auditor', g.answerer, g.dept], ['Verifier', g.verifier, g.vdept], ['Re-verifier', g.reverifier, g.rdept]].map(([w, id, d]) => (id || d ? `${w}: ${[a.people?.[id], d && '(' + d + ')'].filter(Boolean).join(' ')}` : '')),
+        by(v.ans, 'Answered'), by(v.ver, 'Verified'), by(v.rev, 'Re-verified'), v.back && `Sent back (${v.back.step}) by ${v.back.name}: ${v.back.reason}`, stateOf(v) && 'State: ' + STATES[stateOf(v)]] : null;
+      body.push([{ text: ref, style: 'ref' }, text, { text: (v.a || '–') + (v.grade ? ` (${v.grade})` : '') + (v.cond ? '\nCondition: ' + v.cond : ''), fillColor: fill, bold: !!v.a },
+        (fl ? flowNote : [v.note, names && 'Names: ' + names]).filter(Boolean).join('\n')]);
     }
   }
   const removed = Object.entries(cfg.removed || {});
@@ -64,8 +71,13 @@ export function auditPdf(DATA, a, { printedBy = '', product = 'Medhanta Audit Ch
       { text: info, margin: [0, 0, 0, 4] },
       beta ? { text: 'Audit points: ' + BETA, bold: true, color: '#8a5a00', margin: [0, 0, 0, 4] } : null,
       { text: `Template: ${a.template_name} · Markets: ${cfg.markets.map((m) => MARKETS[m]?.label || m).join(', ')} · Plant types: ${['general GMP', ...(cfg.plants || [])].join(', ')}`, fontSize: 7.5, margin: [0, 0, 0, 4] },
-      { text: `${s.total} ${mode === 'points' ? 'lines (audit points + other requirements)' : 'check points'}: ${mode === 'points' ? 'Compliant/Yes' : 'Yes'} ${s.yes} · ${mode === 'points' ? 'Not compliant/No' : 'No'} ${s.no} · N/A ${s.na} · not answered ${s.total - s.yes - s.no - s.na}`, bold: true, margin: [0, 0, 0, 8] },
-      { table: { headerRows: 1, widths: [78, '*', 52, 120], body, dontBreakRows: false }, layout: { hLineColor: '#dddddd', vLineColor: '#dddddd', paddingTop: () => 2, paddingBottom: () => 2 } },
+      fl ? (() => { const f = flowStats(lines, ans); return { text: [`Internal audit · ${s.total} lines: Compliant ${s.yes} · Partially ${s.partial} · Conditionally ${s.cond} · Not compliant ${s.no} · N/A ${s.na} · not answered ${s.total - s.done}`,
+        `Re-verified ${f.reverified} · verified (waiting for re-verification) ${f.verified} · answered (waiting for verification) ${f.answered} · sent back ${f.returned} · not answered ${f.open}`].join('\n'), bold: true, margin: [0, 0, 0, 8] }; })()
+        : { text: `${s.total} ${mode === 'points' ? 'lines (audit points + other requirements)' : 'check points'}: ${mode === 'points' ? 'Compliant/Yes' : 'Yes'} ${s.yes} · ${mode === 'points' ? 'Not compliant/No' : 'No'} ${s.no} · N/A ${s.na} · not answered ${s.total - s.yes - s.no - s.na}`, bold: true, margin: [0, 0, 0, 8] },
+      { table: { headerRows: 1, widths: fl ? [70, '*', 74, 140] : [78, '*', 52, 120], body, dontBreakRows: false }, layout: { hLineColor: '#dddddd', vLineColor: '#dddddd', paddingTop: () => 2, paddingBottom: () => 2 } },
+      fl && a.trail?.length ? [{ text: 'Audit trail', style: 'h2' }, { table: { headerRows: 1, widths: [62, 80, 60, 70, '*'], body: [['When (UTC)', 'Who', 'Action', 'From → to', 'Details'].map((x) => ({ text: x, style: 'th' })),
+        ...a.trail.map((t) => [t.at.slice(0, 16).replace('T', ' '), t.user_name, t.action, trailMove(t),
+          (t.line_key ? t.line_key + ' ' : '') + trailDetail(t.detail)])] }, fontSize: 7, layout: { hLineColor: '#dddddd', vLineColor: '#dddddd' } }] : null,
       removed.length ? [{ text: 'Removed from the template', style: 'h2' },
         { table: { headerRows: 1, widths: [160, '*'], body: [[{ text: 'Removed', style: 'th' }, { text: 'Reason', style: 'th' }], ...removed.map(([k, why]) => [remName(k), why])] }, layout: { hLineColor: '#dddddd', vLineColor: '#dddddd' } }] : null,
       { text: `Printed ${printed}${printedBy ? ' by ' + printedBy : ''} · ${product} · library ${a.data_version}. Not affiliated with or endorsed by CDSCO, the European Commission, US FDA, WHO or PIC/S. WHO and PIC/S are cited by clause number only (text not reproduced, licence).`, fontSize: 7, color: '#666', margin: [0, 10, 0, 0] },

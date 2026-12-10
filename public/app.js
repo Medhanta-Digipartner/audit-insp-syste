@@ -1,17 +1,20 @@
-// Medhanta CLEAR: browser app (no framework). All data text goes in via textContent (never innerHTML).
-import { MARKETS, AREA_NAMES, AUDIENCE_LABELS, ANSWERS, GRADES, POS, NEG, answersFor, selectItems, selectPoints, selectOthers, otherKey, auditLines, lineStats, modeOf, findItems, askQuestionFor } from './select.js';
+// Medhanta CLEAR on the Medhanta platform: browser app (no framework). All data text goes in via textContent (never innerHTML).
+// Round 1 (10 Dec 2026): the CLEAR website's roles flow (web/public) with the platform parts: sign-on through Medhanta,
+// server clock + simulated-plant bar, people / rooms / equipment / products picked from Medhanta, withdraw (MED-11).
+import { ROLES, MARKETS, AREA_NAMES, AUDIENCE_LABELS, ANSWERS, GRADES, POS, NEG, answersFor, selectItems, selectPoints, selectOthers, otherKey, auditLines, lineStats, modeOf, findItems, askQuestionFor, PART, STATES, riskText, assigneeOf, stateOf, canUse } from './select.js';
 import { setServerTime, serverNow } from './clock.js';
+import { viewFlowAudit, viewTrail, viewTeam, viewAssistant, viewRun, viewClosing } from './flow.js'; // internal audit flow (owner 29 Nov 2026; roles, Audit Assistant, closing 9 Dec)
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
-let DATA = null, ME = null, BYID = null, licNoted = false; // licNoted: WHO/PIC/S licence note shown once per list
+export let DATA = null, ME = null, BYID = null; let licNoted = false; // licNoted: WHO/PIC/S licence note shown once per list
 // P-12: an API call answered 401 while signed in: the sign-in screen says the session ended; signing in comes back to
 // the same page (keepNext, this tab only). Nothing signs in again without a click.
 let ended = false;
 
 // ---------- tiny DOM helper ----------
-const add = (e, ...kids) => { for (const k of kids.flat(9)) if (k != null && k !== false) e.append(k); return e; };
-function h(tag, attrs = {}, ...kids) {
+export const add = (e, ...kids) => { for (const k of kids.flat(9)) if (k != null && k !== false) e.append(k); return e; };
+export function h(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
@@ -24,26 +27,26 @@ function h(tag, attrs = {}, ...kids) {
   for (const k of kids.flat(9)) if (k != null && k !== false) e.append(k instanceof Node ? k : String(k));
   return e;
 }
-async function call(method, url, body) {
+export async function call(method, url, body) {
   const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'mac' }, body: body ? JSON.stringify(body) : undefined });
   const j = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
   if (r.status === 401 && url !== '/api/login') { if (ME) ended = true; ME = null; keepNext(location.hash); location.hash = '#/login'; throw new Error('Please log in'); }
-  if (!r.ok) throw new Error(j?.error || 'Error ' + r.status);
+  if (!r.ok) throw Object.assign(new Error(j?.error || 'Error ' + r.status), { status: r.status });
   return j;
 }
-const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '');
-// Rights (server checks every action; the page only hides what the person cannot do). Standalone: all rights.
-const can = (code) => !!ME?.permissions?.includes(code);
-const PLATFORM = () => ME?.mode === 'platform';
-
-// ---------- boot / router ----------
-// /api/health (no session needed) is read once: the installation, the server's clock and whether this is a simulated
-// plant, which every screen then says (the sign-in screen too).
+export const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '');
+export { serverNow };
+// /api/health (no session needed) is read once: the server's clock and whether this is a simulated plant, which every
+// screen then says (the sign-in screen too).
 const HEALTH = fetch('/api/health').then((r) => r.json()).catch(() => ({}));
 HEALTH.then((hl) => {
   setServerTime(hl.serverTime);
   if (hl.simulated) document.body.prepend(h('div', { class: 'sim-banner', role: 'note' }, 'Simulated demo data · fictional plant'));
 });
+// AI pages (Ask, Fix advice) are shown only when switched on (never on the platform in round 1)
+const pageOn = (v) => canUse(ME, v) && !(v === 'ask' && !ME.ask) && !(v === 'fix' && !ME.fix);
+
+// ---------- boot / router ----------
 async function loadData() {
   if (DATA) return;
   $app.replaceChildren(h('p', { class: 'muted pad' }, 'Loading the checklist library…'));
@@ -56,31 +59,52 @@ async function route() {
   if (view !== 'login' && !ME) {
     try { ME = await call('GET', '/api/me'); } catch { return; }
     ended = false;
-    // back from Medhanta sign-in (platform): open the page that was asked for before
+    // back from Medhanta sign-in: open the page that was asked for before
     if (!view) { const nx = takeNext(); if (nx !== '#/') { location.hash = nx; return; } }
   }
+  // pages per role (select.js ROLE_PAGES, same rule on the server): a hidden page sends the person to his own work
+  const PAGE = { template: 'templates', definitions: 'definitions', item: 'item', ask: 'ask', fix: 'fix', team: 'team', account: 'account' };
+  // need to know (ACL test 9 Dec): print, closing and Audit Assistant pages = HoD + final approver; a lead auditor makes no new
+  // templates (his are on his home). The page is cleared before any redirect so old content never flashes.
+  const full = ME && (ME.role === 'qa' || ME.role === 'approver');
+  const away = ME && ((PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full));
+  if (away) { $app.replaceChildren(); location.hash = ['closing', 'assistant', 'run', 'print'].includes(view) && id && ME.role !== 'lead' ? '#/audit/' + id : '#/'; return; }
   drawNav(view); licNoted = false;
   window.scrollTo(0, 0);
   try {
-    if (view === 'login') return viewLogin();
+    if (view === 'login') return await viewLogin();
     await loadData();
-    if (view === 'template') return viewTemplate(id);
-    if (view === 'audit') return viewAudit(id);
-    if (view === 'print') return viewPrint(id);
-    if (view === 'definitions') return viewDefinitions();
-    if (view === 'ask') return viewAsk();
-    if (view === 'account') return viewAccount();
-    if (view === 'item') return viewItem(decodeURIComponent(id));
-    return viewHome();
-  } catch (e) { $app.replaceChildren(h('p', { class: 'err' }, e.message)); }
+    if (view === 'template') return await viewTemplate(id);
+    if (view === 'audit') return await viewAudit(id);
+    if (view === 'trail') return await viewTrail(id);
+    if (view === 'assistant') return await viewAssistant(id);
+    if (view === 'run') return await viewRun(id);
+    if (view === 'closing') return await viewClosing(id);
+    if (view === 'team') return await viewTeam();
+    if (view === 'print') return await viewPrint(id);
+    if (view === 'definitions') return await viewDefinitions();
+    if (view === 'ask') return await viewAsk();
+    if (view === 'fix') return await viewFix();
+    if (view === 'account') return await viewAccount();
+    if (view === 'item') return await viewItem(decodeURIComponent(id));
+    return await viewHome();
+  } catch (e) {
+    // one place for every page (ACL re-test 9 Dec): a refused / unknown page never hangs; the old page is cleared first
+    if (e.status === 403 || e.status === 404) {
+      $app.replaceChildren(h('div', { class: 'panel' }, h('h1', {}, 'Not found or not yours'), h('p', { class: 'muted' }, 'This page does not exist or is not part of your work. Taking you to your home page…')));
+      setTimeout(() => { if (location.hash !== '#/') location.hash = '#/'; else route(); }, 1500); return;
+    }
+    $app.replaceChildren(h('p', { class: 'err' }, e.message));
+  }
 }
 function drawNav(view) {
   if (!ME) { $nav.replaceChildren(); return; }
   const a = (href, label, v) => h('a', { href, class: view === v ? 'on' : '' }, label);
-  // replaceChildren() turns null into the text "null": leave out the Ask link on the platform instead
-  $nav.replaceChildren(...[a('#/', 'Templates & audits', ''), a('#/definitions', 'Definitions', 'definitions'), PLATFORM() ? null : a('#/ask', 'Ask', 'ask'),
-    a('#/account', ME.name, 'account'),
-    h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out')].filter(Boolean));
+  const home = { qa: 'Templates & audits', lead: 'My audits', approver: 'Audits to close' }[ME.role] || 'My work';
+  const items = [['#/definitions', 'Definitions', 'definitions'], ['#/ask', 'Ask', 'ask'], ['#/fix', 'Fix advice', 'fix'], ['#/team', 'Team', 'team']]
+    .filter(([, , v]) => pageOn(v)).map(([hr, l, v]) => a(hr, l, v));
+  $nav.replaceChildren(a('#/', home, ''), ...items, a('#/account', ME.name || ME.login, 'account'),
+    h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out'));
 }
 let skipNext = false;
 window.addEventListener('hashchange', () => { if (skipNext) { skipNext = false; return; } if (!leaveGuard()) return; route(); });
@@ -96,65 +120,88 @@ let nextHash = null;
 function keepNext(x) { if (!okNext(x)) return; nextHash = x; try { sessionStorage.setItem('mac_next', x); } catch { /* storage off: in-memory only */ } }
 function takeNext() { let x = nextHash; nextHash = null; try { x = x || sessionStorage.getItem('mac_next'); sessionStorage.removeItem('mac_next'); } catch { /* ignore */ } return okNext(x) ? x : '#/'; }
 const endedLine = () => ended && h('p', { role: 'alert' }, 'Your session has ended. Sign in again.');
+// Sign-on through Medhanta core (/login starts the OIDC flow; the server sends the person back here).
 function viewLogin() {
-  // Platform: sign-on through Medhanta core (/login starts the OIDC flow). /api/health tells which installation this is.
-  HEALTH.then((hl) => {
-    if (hl.mode !== 'platform') return;
-    $app.replaceChildren(h('div', { class: 'panel login' }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'), h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
-      endedLine(), h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri', href: '/login' }, 'Sign in')));
-  }).catch(() => {});
-  const em = h('input', { type: 'email', autocomplete: 'username', required: true });
-  const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
-  const err = h('div', { class: 'err' });
-  const f = h('form', { class: 'panel login', onsubmit: async (e) => {
-    e.preventDefault(); err.textContent = '';
-    try { await call('POST', '/api/login', { email: em.value, password: pw.value }); ME = null; location.hash = takeNext(); route(); }
-    catch (x) { err.textContent = x.message; }
-  } }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'), h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
-  endedLine(), h('label', { class: 'f' }, 'E-mail', em), h('br'), h('label', { class: 'f' }, 'Password', pw), err, h('br'),
-  h('button', { class: 'btn pri', type: 'submit' }, 'Log in'));
-  $app.replaceChildren(f); em.focus();
+  $app.replaceChildren(h('div', { class: 'panel login' }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'),
+    h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
+    endedLine(), h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri', href: '/login' }, 'Sign in')));
 }
 
 // ---------- home: templates + audits ----------
 async function viewHome() {
+  if (!qa()) return viewMyWork();
   const [tpls, audits] = await Promise.all([call('GET', '/api/templates'), call('GET', '/api/audits')]);
   const tl = h('div', { class: 'list' });
   if (!tpls.length) tl.append(h('p', { class: 'muted' }, 'No templates yet. Make one: choose your markets and plant types, remove what does not apply, add your own items.'));
   for (const t of tpls) {
-    const pts = modeOf(t.config) === 'points';
-    const n = pts ? selectPoints(DATA, t.config) : selectItems(DATA.items, t.config).filter((x) => !x.bg);
-    const cp = auditLines(DATA, t.config).length;
+    const pts = modeOf(t.config) === 'points'; const c = { ...t.config, removed: {}, company_items: [] }; // the HoD gets no point edits, only counts
+    const n = pts ? selectPoints(DATA, c) : selectItems(DATA.items, c).filter((x) => !x.bg);
+    const cp = auditLines(DATA, c).length;
+    const fin = (t.status || 'final') === 'final';
     tl.append(h('div', { class: 'li' },
-      h('div', {}, h('div', { class: 'ctitle' }, t.name),
+      h('div', {}, h('div', { class: 'ctitle' }, t.name, ' ', h('span', { class: 'badge ' + (fin ? 'co' : 'info') }, fin ? 'Finalised' : 'With lead auditor')),
+        t.site || t.lead_name ? h('div', { class: 'small muted' }, [t.site, t.lead_name && 'Lead auditor: ' + t.lead_name].filter(Boolean).join(' · ')) : '',
         h('div', { class: 'small muted' }, t.config.markets.map((m) => MARKETS[m].label).join(' · '), ' — ',
           t.config.plants.length ? t.config.plants.join(', ') : 'general GMP only'),
-        h('div', { class: 'small muted' }, `${pts ? (isBeta() ? 'audit points (Beta) · ' : 'audit points · ') : ''}${n.length} ${pts ? 'points' : 'items'} · ${cp} lines to answer · ${Object.keys(t.config.removed).length} removed · ${t.config.company_items.length} company items · saved ${fmtDate(t.updated)}`)),
-      h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/template/' + t.id }, can('audit.template.edit') ? 'Edit' : 'View'),
-        can('audit.audit.perform') && h('button', { class: 'btn sm pri', onclick: () => startAudit(t) }, 'Start audit'),
-        can('audit.template.edit') && h('button', { class: 'btn sm', onclick: () => copyTemplate(t) }, 'Copy'),
-        can('audit.template.edit') && h('button', { class: 'btn sm danger', onclick: async () => { if (confirm(`Delete template "${t.name}"? Audits made from it stay.`)) { await call('DELETE', '/api/templates/' + t.id); route(); } } }, 'Delete'))));
+        h('div', { class: 'small muted' }, `${pts ? (isBeta() ? 'audit points (Beta) · ' : 'audit points · ') : ''}${n.length} ${pts ? 'points' : 'items'} · ${cp} lines to answer · ${t.points_removed} removed · ${t.company_points} company items · saved ${fmtDate(t.updated)}`)),
+      h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/template/' + t.id }, 'Open'),
+        qa() && fin && h('button', { class: 'btn sm pri', onclick: (e) => startAudit(t, e.target.closest('.li')) }, 'Start audit'),
+        qa() ? h('button', { class: 'btn sm', onclick: () => copyTemplate(t) }, 'Copy') : null,
+        qa() && h('button', { class: 'btn sm danger', onclick: async () => { if (confirm(`Delete template "${t.name}"? Audits made from it stay.`)) { await call('DELETE', '/api/templates/' + t.id); route(); } } }, 'Delete'))));
   }
   const al = h('div', { class: 'list' });
   if (!audits.length) al.append(h('p', { class: 'muted' }, 'No audits yet. Start one from a template.'));
   for (const a of audits) {
-    const done = a.yes + a.no + a.na; const w = (x) => a.total ? (100 * x / a.total) + '%' : '0';
+    const done = a.done; const w = (x) => a.total && x ? (100 * x / a.total) + '%' : '0';
+    const mine = a.mine && a.mine.answer + a.mine.verify + a.mine.reverify ? h('div', { class: 'small mywork' }, 'Your work: ',
+      [[a.mine.answer, 'to answer'], [a.mine.verify, 'to verify'], [a.mine.reverify, 'to re-verify']].filter(([n]) => n).map(([n, x]) => `${n} ${x}`).join(' · ')) : null;
     al.append(h('div', { class: 'li' },
-      h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', h('span', { class: 'badge' }, a.status)),
+      h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', h('span', { class: 'badge' }, a.status), a.flow ? [' ', h('span', { class: 'badge co' }, 'Internal audit')] : null),
         h('div', { class: 'small muted' }, [a.site, a.auditor, a.audit_date].filter(Boolean).join(' · '), a.site || a.auditor || a.audit_date ? ' · ' : '', 'template: ', a.template_name),
         h('div', { class: 'row small' }, h('div', { class: 'bar' }, h('i', { class: 'y', style: 'width:' + w(a.yes) }), h('i', { class: 'n', style: 'width:' + w(a.no) }), h('i', { class: 'na', style: 'width:' + w(a.na) })),
-          `${done}/${a.total} answered · ${a.mode === 'points' ? 'Not compliant' : 'No'}: ${a.no}`)),
-      h('div', { class: 'row' }, h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Open'),
-        h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.xlsx` }, 'Excel'),
-        h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.pdf` }, 'PDF'),
-        h('a', { class: 'btn sm', href: '#/print/' + a.id }, 'Print'),
-        can('audit.audit.close') && a.status === 'open' && h('button', { class: 'btn sm danger', onclick: async () => { const reason = prompt(`Withdraw audit "${a.name}"? It is kept, marked withdrawn. Reason:`); if (reason?.trim()) { await call('DELETE', '/api/audits/' + a.id, { reason }); route(); } } }, 'Withdraw'))));
+          a.hod_view ? `${done}/${a.total} answered · ${a.fs.reverified} re-verified (results after closing)` : a.flow ? `${done}/${a.total} answered · ${a.fs.reverified} re-verified · not met: ${a.no + a.partial + a.cond}` : `${done}/${a.total} answered · ${a.mode === 'points' ? 'Not compliant' : 'No'}: ${a.no}`), mine),
+      h('div', { class: 'row' }, h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, ME.role === 'lead' ? 'Assign' : 'Open'),
+        ME.role !== 'lead' && !a.hod_view && [h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.xlsx` }, 'Excel'),
+          h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.pdf` }, 'PDF'),
+          h('a', { class: 'btn sm', href: '#/print/' + a.id }, 'Print')],
+        qa() && a.status === 'open' && h('button', { class: 'btn sm danger', onclick: () => withdraw(a) }, 'Withdraw'))));
   }
   $app.replaceChildren(findBox(),
-    h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Templates'), can('audit.template.edit') && h('a', { class: 'btn pri', href: '#/template/new' }, '+ New template')),
+    h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Templates'), qa() ? h('a', { class: 'btn pri', href: '#/template/new' }, '+ New template') : null),
     h('div', { class: 'panel' }, tl),
     h('h1', {}, 'Audits'), h('div', { class: 'panel' }, al),
     h('p', { class: 'small muted' }, `Library: ${DATA.counts.items} regulation items (Schedule M, EU GMP, US 21 CFR), version ${DATA.version}.`));
+}
+// Home of everyone who is not the HoD (owner 9 Dec): only that person's own work. Audit team: audits with points waiting for
+// them (answer / verify / re-verify); lead auditor: his audits and how many areas are assigned; final approver: internal audits,
+// the ones ready for closing first. The server already lists only the person's own audits (mineAudit).
+async function viewMyWork() {
+  const audits = (await call('GET', '/api/audits')).filter((a) => a.flow);
+  const role = ME.role; const list = h('div', { class: 'list' }); let rows = audits;
+  // owner 9 Dec: templates handed to this lead auditor (set the points, finalise)
+  const tpls = role === 'lead' ? await call('GET', '/api/templates') : [];
+  const tlist = tpls.length ? h('div', { class: 'panel' }, h('h3', {}, 'Templates handed to you'), h('div', { class: 'list' }, tpls.map((t) => h('div', { class: 'li' },
+    h('div', {}, h('div', { class: 'ctitle' }, t.name, ' ', h('span', { class: 'badge ' + (t.status === 'final' ? 'co' : 'info') }, t.status === 'final' ? 'Finalised' : 'Set the points')),
+      h('div', { class: 'small muted' }, [t.site, `${t.points_removed} removed · ${t.company_points} company points`].filter(Boolean).join(' · '))),
+    h('div', { class: 'row' }, h('a', { class: 'btn sm pri', href: '#/template/' + t.id }, t.status === 'final' ? 'View' : 'Open and set points')))))) : '';
+  if (role === 'lead') rows = audits.filter((a) => a.status !== 'closed');
+  else if (role === 'approver') rows = audits.filter((a) => a.status !== 'closed').sort((x, y) => (y.ready ? 1 : 0) - (x.ready ? 1 : 0));
+  else rows = audits.filter((a) => a.mine && a.mine.answer + a.mine.verify + a.mine.reverify > 0);
+  for (const a of rows) {
+    const info = role === 'lead' ? `${a.areas_assigned} of ${a.areas_total} areas assigned`
+      : role === 'approver' ? `${a.fs.reverified} of ${a.total} points decided (re-verified)`
+      : [...(a.own_total != null ? [`${a.own_done} of ${a.own_total} of your points answered`] : []), ...[[a.mine.answer, 'to answer (auditor)'], [a.mine.verify, 'to verify'], [a.mine.reverify, 'to re-verify']].filter(([n]) => n).map(([n, x]) => `${n} ${x}`)].join(' · ');
+    const btn = role === 'lead' ? h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Assign people')
+      : role === 'approver' ? h('a', { class: 'btn sm pri', href: '#/closing/' + a.id }, a.ready ? 'Review and close' : 'Closing summary')
+      : h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Open my points');
+    list.append(h('div', { class: 'li' }, h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', a.ready ? h('span', { class: 'badge co' }, 'Ready for closing') : null),
+      h('div', { class: 'small muted' }, [a.site, a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date].filter(Boolean).join(' · ')), h('div', { class: 'small mywork' }, info)), h('div', { class: 'row' }, btn)));
+  }
+  if (!rows.length) list.append(h('p', { class: 'muted' }, role === 'lead' ? 'No open audit has you as lead auditor.' : role === 'approver' ? 'No open internal audit.' : 'Nothing is waiting for you right now.'));
+  const title = { lead: 'My audits (lead auditor)', approver: 'Audits to close' }[role] || 'My work';
+  const hint = { lead: 'Set the points of the templates handed to you and finalise them; then assign the auditor, verifier and re-verifier (and departments) by area or by single point.', approver: 'Review the closing summary and approve or reject the closure when every point is decided.' }[role]
+    || 'Points assigned to you to answer, and points waiting for your verification or re-verification.';
+  $app.replaceChildren(h('h1', {}, title), h('p', { class: 'small muted' }, hint), tlist, h('div', { class: 'panel' }, list));
 }
 // Find a clause without knowing its link (lead 2c, 20 Nov): reference number or words; links to #/item/<id>.
 function findBox() {
@@ -171,27 +218,51 @@ function findBox() {
   inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 200); });
   return h('div', { class: 'panel find' }, h('label', { class: 'f' }, h('b', {}, 'Find a clause'), inp), out);
 }
-async function startAudit(t) {
-  // Today on the server's clock (a simulated plant runs on fictional dates).
-  const today = serverNow().toISOString().slice(0, 10);
-  const name = prompt('Audit name', `${t.name} – ${today}`);
-  if (name == null) return;
-  const r = await call('POST', '/api/audits', { template_id: t.id, name, audit_date: today, auditor: PLATFORM() ? undefined : ME.name });
-  location.hash = '#/audit/' + r.id;
+export const qa = () => ME?.role === 'qa';
+// MED-11: an audit is never deleted; the HoD withdraws an open one with a reason and it is kept (status withdrawn)
+export async function withdraw(a) {
+  const reason = prompt(`Withdraw audit "${a.name}"? It is kept, marked withdrawn, with its audit trail. Reason:`);
+  if (!reason?.trim()) return;
+  try { await call('DELETE', '/api/audits/' + a.id, { reason: reason.trim() }); location.hash = '#/'; route(); } catch (e) { alert(e.message); }
+}
+// Start audit: QA chooses "Internal audit" (assign, answer, verify, re-verify; owner 29 Nov) or the one-person audit.
+async function startAudit(t, row) {
+  row.querySelector('.startbox')?.remove();
+  const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
+  const today = serverNow().toISOString().slice(0, 10); // the server's clock (a simulated plant runs on fictional dates)
+  const name = h('input', { type: 'text', value: `${t.name} – ${today}`, style: 'flex:1;min-width:220px' });
+  const flow = h('input', { type: 'checkbox', checked: qa(), disabled: !qa() });
+  // owner 9 Dec (slide 3): the HoD picks the plant and the lead auditor from lists
+  const leads = T.people.filter((p) => p.role === 'lead');
+  const lead = h('select', {}, h('option', { value: '' }, leads.length ? 'Choose the lead auditor…' : 'No lead auditor yet (Team page)'), leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
+  const site = h('select', {}, h('option', { value: '' }, T.sites?.length ? 'Choose the site / plant…' : 'No sites yet (Team page)'), [...new Set([...(T.sites || []), ...(t.site ? [t.site] : [])])].map((x) => h('option', { value: x, selected: x === t.site || T.sites?.length === 1 }, x)));
+  const flowBits = h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', site), h('label', { class: 'f' }, 'Lead auditor', lead));
+  flow.addEventListener('change', () => { flowBits.style.display = flow.checked ? '' : 'none'; });
+  const err = h('span', { class: 'err small' });
+  const box = h('div', { class: 'startbox panel', style: 'flex-basis:100%' }, h('label', { class: 'f' }, 'Audit name', name),
+    h('label', { class: 'small', style: 'display:block;margin:8px 0' }, flow, ' Internal audit: the lead auditor assigns people; each answer is verified and re-verified by two other people; the HoD or final approver closes it',
+      qa() ? null : h('span', { class: 'muted' }, ' (only the HoD can start one)')),
+    qa() ? flowBits : null,
+    h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: async () => {
+      try { const r = await call('POST', '/api/audits', { template_id: t.id, name: name.value, flow: flow.checked, audit_date: today,
+        ...(flow.checked ? { site: site.value, ...(lead.value ? { lead: lead.value } : {}) } : {}) }); location.hash = '#/audit/' + r.id; }
+      catch (e) { err.textContent = e.message; }
+    } }, 'Start'), h('button', { class: 'btn', onclick: () => box.remove() }, 'Cancel'), err));
+  row.append(box); name.focus();
 }
 async function copyTemplate(t) {
   const name = prompt('Name of the copy', t.name + ' (copy)'); if (name == null) return;
-  await call('POST', '/api/templates', { name, config: t.config }); route();
+  await call('POST', '/api/templates', { name, config: t.config, site: t.site, lead: t.lead_id }); route(); // the shell; its lead sets the points again
 }
 
 // ---------- shared card rendering ----------
-function renderTables(it) {
+export function renderTables(it) {
   return (it.tables || []).map((tb) => h('div', { class: 'tbl' },
     tb.title || tb.caption ? h('div', { class: 'small muted' }, [tb.caption, tb.title].filter(Boolean).join(': ')) : null,
     h('table', {}, (tb.header || []).map((r) => h('tr', {}, r.map((c) => h('th', {}, c)))), (tb.rows || []).map((r) => h('tr', {}, r.map((c) => h('td', {}, c))))),
     tb.notes ? h('div', { class: 'small muted' }, [].concat(tb.notes).join(' ')) : null));
 }
-function cardHead(it, extra) {
+export function cardHead(it, extra) {
   return [h('div', { class: 'chead' }, h('span', { class: 'ref' }, it.ref), h('span', { class: 'badge' }, it.reg),
     it.bg ? h('span', { class: 'badge info' }, it.def ? 'definition' : 'background') : null,
     it.aud !== 'manufacturer' ? h('span', { class: 'badge' }, AUDIENCE_LABELS[it.aud] || it.aud) : null, extra),
@@ -199,7 +270,7 @@ function cardHead(it, extra) {
   it.title ? h('div', { class: 'ctitle' }, it.title) : null,
   it.lead ? h('div', { class: 'lead' }, it.lead) : null];
 }
-function alsoLine(it) { return alsoRefs(it.refs); }
+export function alsoLine(it) { return alsoRefs(it.refs); }
 // "Also" refs (owner via lead 2c, 20 Nov): a SHOWN regulator's ref (EU / US FDA / Schedule M, text in DATA.ref_texts) is a
 // toggle that opens its full clause text below; WHO / PIC/S stay plain numbers (licence: cite only), with one note per list.
 const LIC = 'WHO / PIC/S: clause number only (text not reproduced, licence)';
@@ -227,7 +298,7 @@ function alsoRefs(refs) {
 // Template view: whole clause, duty sentences normal, information sentences grey.
 // paint text[from, to) with layers [{ranges: [[s, e], ...] (absolute offsets), cls}]: one span per segment, its classes
 // = every layer covering it. Used for editor insertions (ed), Ask highlights (hl) and question words (term).
-function paint(text, from, to, layers) {
+export function paint(text, from, to, layers) {
   const cuts = new Set([from, to]);
   for (const L of layers) for (const [s, e] of L.ranges || []) if (e > from && s < to) { cuts.add(Math.max(s, from)); cuts.add(Math.min(e, to)); }
   const pts = [...cuts].sort((a, b) => a - b); const out = [];
@@ -240,8 +311,8 @@ function paint(text, from, to, layers) {
 }
 // Only the checklist editors' insertions are marked (build_data.py "ed": table/figure placeholders + "inserted"
 // cross-references); other [brackets] are the regulation's own words and stay plain.
-const edLayer = (it) => ({ ranges: it?.ed || [], cls: 'ed' });
-const edLegend = (it) => (it?.ed?.length ? h('div', { class: 'legend' }, h('span', { class: 'ed' }, '[ ]'), ' = reference added by the checklist editors') : null);
+export const edLayer = (it) => ({ ranges: it?.ed || [], cls: 'ed' });
+export const edLegend = (it) => (it?.ed?.length ? h('div', { class: 'legend' }, h('span', { class: 'ed' }, '[ ]'), ' = reference added by the checklist editors') : null);
 function clauseText(it) {
   const d = h('div', { class: 'text' }); let pos = 0; const L = [edLayer(it)];
   for (const [, s, e, duty] of it.u) {
@@ -251,18 +322,19 @@ function clauseText(it) {
   if (pos < it.text.length) add(d, paint(it.text, pos, it.text.length, L));
   return [d, edLegend(it)];
 }
-function matches(it, q) { return !q || it.text.toLowerCase().includes(q) || it.ref.toLowerCase().includes(q) || (it.title || '').toLowerCase().includes(q) || (it.refs || []).some((r) => r.toLowerCase().includes(q)); }
+export function matches(it, q) { return !q || it.text.toLowerCase().includes(q) || it.ref.toLowerCase().includes(q) || (it.title || '').toLowerCase().includes(q) || (it.refs || []).some((r) => r.toLowerCase().includes(q)); }
 
 // Groups items by area (area order as in the library), keeps the library order inside.
-function byArea(items) { const g = new Map(DATA.areas.map((a) => [a, []])); for (const it of items) g.get(it.area)?.push(it); return g; }
+export function byArea(items) { const g = new Map(DATA.areas.map((a) => [a, []])); for (const it of items) g.get(it.area)?.push(it); return g; }
 
+export const resetLic = () => { licNoted = false; };
 // ---------- audit points (audit layer) ----------
 export const BETA = 'Beta – independently checked, not yet expert-certified';
-const isBeta = () => DATA.points_status === 'beta';
-const betaNote = () => (isBeta() ? h('span', { class: 'badge beta' }, BETA) : null);
-const evText = (ev) => [].concat(ev || []).map((e) => (typeof e === 'string' ? e : (e.type ? e.type + ': ' : '') + e.what)).join('; ');
-const pointRefs = (p) => [...new Set(p.clauses.map((c) => BYID.get(c.item)?.ref).filter(Boolean))];
-function pointMatches(p, q) {
+export const isBeta = () => DATA.points_status === 'beta';
+export const betaNote = () => (isBeta() ? h('span', { class: 'badge beta' }, BETA) : null);
+export const evText = (ev) => [].concat(ev || []).map((e) => (typeof e === 'string' ? e : (e.type ? e.type + ': ' : '') + e.what)).join('; ');
+export const pointRefs = (p) => [...new Set(p.clauses.map((c) => BYID.get(c.item)?.ref).filter(Boolean))];
+export function pointMatches(p, q) {
   if (!q) return true;
   return (p.question + ' ' + (p.verify || '') + ' ' + evText(p.evidence)).toLowerCase().includes(q)
     || p.clauses.some((c) => { const it = BYID.get(c.item); return it && matches(it, q); });
@@ -277,7 +349,7 @@ function coveredText(it, units) {
   if (pos < it.text.length) add(d, paint(it.text, pos, it.text.length, L));
   return [d, edLegend(it)];
 }
-function pointBody(p) {
+export function pointBody(p) {
   const refs = pointRefs(p);
   const det = h('details', { class: 'clauses' }, h('summary', { class: 'small' }, `Regulation clauses (${p.clauses.length}): `, refs.join(' · ')));
   det.addEventListener('toggle', () => {
@@ -292,7 +364,7 @@ function pointBody(p) {
 }
 
 // "Other requirements (check the clause)": one duty sentence no audit point covers; whole clause expandable.
-function otherBody(o) {
+export function otherBody(o) {
   const it = BYID.get(o.item); const u = it.u.find((x) => x[0] === o.unit);
   const det = h('details', { class: 'clauses' }, h('summary', { class: 'small' }, 'Show the whole clause'));
   det.addEventListener('toggle', () => { if (det.open && !det.dataset.filled) { det.dataset.filled = 1; det.append(add(h('div', { class: 'card' }), coveredText(it, [o.unit]), renderTables(it))); } });
@@ -301,15 +373,28 @@ function otherBody(o) {
 }
 // a point's / other requirement's OWN references (subset of its items' refs); the clause cards keep the full list
 function ownAlso(x) { return alsoRefs(x.refs); }
-function otherSrc(o) { const it = BYID.get(o.item); const u = it.u.find((x) => x[0] === o.unit); return { other: o, item: it, text: it.text.slice(u[1], u[2]) }; }
-const otherHeader = () => h('h3', { class: 'otherh' }, 'Other requirements (check the clause)');
+export function otherSrc(o) { const it = BYID.get(o.item); const u = it.u.find((x) => x[0] === o.unit); return { other: o, item: it, text: it.text.slice(u[1], u[2]) }; }
+export const otherHeader = () => h('h3', { class: 'otherh' }, 'Other requirements (check the clause)');
 
 // ---------- template builder ----------
 async function viewTemplate(id) {
   let t = { name: '', config: { mode: 'clauses', markets: ['india'], plants: [], audiences: ['manufacturer'], removed: {}, company_items: [] } };
   if (id && id !== 'new') t = await call('GET', '/api/templates/' + id);
-  const cfg = structuredClone(t.config); cfg.mode = modeOf(cfg);
+  const cfg = structuredClone(t.config); cfg.mode = modeOf(cfg); cfg.removed ||= {}; cfg.company_items ||= [];
   const ui = { showBg: false, q: '', open: new Set() };
+  // owner 9 Dec: the HoD makes the template SHELL (name, style, markets, plant types, who is audited, site, lead auditor) and never
+  // sees the point list; the template's lead auditor sees the points, edits them (Edit template) and finalises. A saved template
+  // opens in VIEW mode; "Edit template" switches to edit (a new one starts in edit).
+  const isNew = !id || id === 'new'; const isLead = ME.role === 'lead'; const status = t.status || 'final';
+  let edit = isNew;
+  const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
+  const siteSel = h('select', {}, h('option', { value: '' }, T.sites?.length ? '—' : 'No sites yet (Team page)'),
+    [...new Set([...(T.sites || []), ...(t.site ? [t.site] : [])])].map((x) => h('option', { value: x, selected: x === t.site || T.sites?.length === 1 }, x)));
+  const leads = T.people.filter((p) => p.role === 'lead');
+  const leadSel = h('select', {}, h('option', { value: '' }, leads.length ? 'No lead auditor (the template is final at once, all points)' : 'No lead auditor yet (Team page)'),
+    leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
+  siteSel.onchange = leadSel.onchange = () => { dirty = true; };
+  const statusText = status === 'final' ? 'Finalised' + (t.lead_name ? ` by the lead auditor (${t.lead_name})` : '') : `With the lead auditor (${t.lead_name}): points being set`;
   const name = h('input', { type: 'text', value: t.name, placeholder: 'Template name, e.g. "Unit 2 – oral solids, EU + US export"', style: 'width:100%', oninput: () => { dirty = true; } });
   const msg = h('span', { class: 'small' });
   const stat = h('div', { class: 'stat' });
@@ -317,18 +402,24 @@ async function viewTemplate(id) {
   const save = h('button', { class: 'btn pri', onclick: async () => {
     msg.textContent = ''; msg.className = 'small';
     try {
-      const payload = { name: name.value.trim() || 'Untitled template', config: cfg };
-      if (id && id !== 'new') await call('PUT', '/api/templates/' + id, payload);
+      if (isLead) { await call('PUT', `/api/templates/${id}/points`, { removed: cfg.removed, company_items: cfg.company_items }); dirty = false; return viewTemplate(id); }
+      if (!name.value.trim()) { name.focus(); name.style.borderColor = 'var(--bad)'; throw new Error('Template name required: type a name first.'); } // owner 9 Dec: mandatory
+      const { removed, company_items, ...shell } = cfg;
+      const payload = { name: name.value.trim(), config: shell, site: siteSel.value, lead: leadSel.value || null };
+      if (!isNew) await call('PUT', '/api/templates/' + id, payload);
       else { const r = await call('POST', '/api/templates', payload); id = String(r.id); history.replaceState(null, '', '#/template/' + id); }
-      dirty = false; msg.textContent = 'Saved ✓'; msg.className = 'small ok';
+      dirty = false; return viewTemplate(id);
     } catch (e) { msg.textContent = e.message; msg.className = 'small err'; }
-  } }, 'Save template');
-  if (!can('audit.template.edit')) { save.disabled = true; save.title = 'You can view templates; editing needs the right "Create, edit and delete checklist templates".'; }
-  const chip = (label, on, onclick, title) => h('span', { class: 'chip' + (on ? ' on' : ''), title, onclick }, label);
+  } }, isLead ? 'Save points' : 'Save template');
+  const shellEdit = () => edit && qa(); // the lead auditor cannot change the shell
+  const chip = (label, on, onclick, title) => h('span', { class: 'chip' + (on ? ' on' : '') + (shellEdit() ? '' : ' ro'), title, onclick: shellEdit() ? onclick : null }, label);
   const settings = h('div', { class: 'panel' });
   function drawSettings() {
     settings.replaceChildren();
-    add(settings, h('label', { class: 'f' }, 'Template name', name),
+    add(settings, shellEdit() ? h('label', { class: 'f' }, 'Template name *', name) : h('div', { class: 'f' }, h('div', { class: 'small muted' }, 'Template name'), h('div', { class: 'rtitle' }, t.name)),
+      isNew ? null : h('div', { class: 'small' }, h('span', { class: 'badge ' + (status === 'final' ? 'co' : 'info') }, statusText)),
+      shellEdit() ? h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', siteSel), h('label', { class: 'f' }, 'Lead auditor (sets the points and finalises)', leadSel))
+        : h('div', { class: 'small' }, h('b', {}, 'Site / plant: '), t.site || '—', ' · ', h('b', {}, 'Lead auditor: '), t.lead_name || '—'),
       DATA.points ? [h('div', { class: 'step' }, 'Checklist style'), h('div', { class: 'chips' },
         chip('Regulation clauses (Yes / No / N/A per sentence)', cfg.mode === 'clauses', () => { cfg.mode = 'clauses'; changed(); }),
         chip('Audit points (question + evidence; Compliant / Not compliant)' + (isBeta() ? ' – Beta' : ''), cfg.mode === 'points', () => { cfg.mode = 'points'; changed(); })),
@@ -383,7 +474,7 @@ async function viewTemplate(id) {
       const fill = () => {
         inner.replaceChildren(); licNoted = false;
         for (const c of companies) inner.append(companyCard(c));
-        inner.append(addCompanyForm(area));
+        if (edit) inner.append(addCompanyForm(area));
         for (const x of vis.filter((y) => !y.o)) inner.append(templateCard(x));
         const ov = vis.filter((y) => y.o); if (ov.length) { inner.append(otherHeader()); for (const x of ov) inner.append(templateCard(x)); }
         if (rem.length) inner.append(h('details', {}, h('summary', { class: 'small' }, `Removed (${rem.length})`), rem.map((x) => templateCard(x, true))));
@@ -396,7 +487,7 @@ async function viewTemplate(id) {
   function templateCard(x, removed) {
     const c = h('div', { class: 'card' + (x.it?.bg ? ' bgitem' : '') + (removed ? ' removed' : '') + (x.p ? ' point' : '') });
     const act = h('div', { class: 'cact' });
-    if (removed) add(act, putBack(x.key)); else act.append(removeBtn(x.key, () => act));
+    if (!edit) { /* view mode: no changes */ } else if (removed) add(act, putBack(x.key)); else act.append(removeBtn(x.key, () => act));
     const ask = removed ? null : askAbout(x.p ? { point: x.p } : x.o ? otherSrc(x.o) : { item: x.it }, cfg.markets);
     if (x.p) add(c, pointBody(x.p), act, ask);
     else if (x.o) add(c, otherBody(x.o), act, ask);
@@ -407,7 +498,7 @@ async function viewTemplate(id) {
     const c = h('div', { class: 'card company' });
     add(c, h('div', { class: 'chead' }, h('span', { class: 'badge co' }, 'Company item'), ci.ref ? h('span', { class: 'ref' }, ci.ref) : null),
       ci.title ? h('div', { class: 'ctitle' }, ci.title) : null, h('div', { class: 'text' }, ci.text),
-      h('div', { class: 'cact' }, h('button', { class: 'btn sm', onclick: () => c.replaceWith(companyForm(ci.area, ci)) }, 'Edit'),
+      edit && h('div', { class: 'cact' }, h('button', { class: 'btn sm', onclick: () => c.replaceWith(companyForm(ci.area, ci)) }, 'Edit'),
         h('button', { class: 'btn sm danger', onclick: () => { if (confirm('Delete this company item?')) { cfg.company_items = cfg.company_items.filter((x) => x !== ci); dirty = true; drawBody(); } } }, 'Delete')));
     return c;
   }
@@ -426,15 +517,34 @@ async function viewTemplate(id) {
         dirty = true; ui.open.add(ar.value); drawBody();
       } }, ci ? 'Save item' : 'Add item'), h('button', { class: 'btn sm', onclick: () => drawBody() }, 'Cancel')));
   }
-  drawSettings(); drawBody();
-  $app.replaceChildren(h('h1', {}, id && id !== 'new' ? 'Edit template' : 'New template'),
-    h('p', { class: 'small muted' }, 'Regulation text is locked. You can remove items (with a reason) and add your own company items.'),
-    settings,
-    h('div', { class: 'sticky' }, h('div', { class: 'row', style: 'justify-content:space-between' }, stat, h('div', { class: 'row' }, msg, save)),
-      h('div', { class: 'row', style: 'margin-top:6px' }, search, cfg.mode === 'points' ? null : bgT)),
-    body);
+  const canEdit = qa() ? !(status === 'final' && t.lead_id) : isLead && status === 'with_lead';
+  const editBtn = h('button', { class: 'btn pri', onclick: () => { edit = true; page(); } }, 'Edit template');
+  const finalise = h('button', { class: 'btn pri', onclick: async () => {
+    if (dirty && !confirm('Save your point changes and finalise?')) return;
+    try { if (dirty) await call('PUT', `/api/templates/${id}/points`, { removed: cfg.removed, company_items: cfg.company_items });
+      if (!confirm('Finalise the template? The HoD can then start audits from it. Changing it later needs a reason.')) return;
+      await call('POST', `/api/templates/${id}/finalise`, {}); dirty = false; viewTemplate(id); } catch (e) { msg.textContent = e.message; msg.className = 'small err'; } } }, 'Finalise template');
+  const reopen = h('button', { class: 'btn', onclick: async () => {
+    const reason = prompt('Why re-open this finalised template? (required, kept in the log)'); if (reason == null) return;
+    try { await call('POST', `/api/templates/${id}/reopen`, { reason }); viewTemplate(id); } catch (e) { msg.textContent = e.message; msg.className = 'small err'; } } }, 'Re-open (with a reason)');
+  function page() {
+    drawSettings(); const pointsVisible = isLead; if (pointsVisible) drawBody();
+    const btns = edit ? [save, isLead ? finalise : null] : [canEdit ? editBtn : null, isLead && status === 'with_lead' ? finalise : null, status === 'final' && t.lead_id && !isNew ? reopen : null];
+    const n = isNew ? 0 : auditLines(DATA, cfg).length;
+    add($app.replaceChildren() || $app, h('h1', {}, isNew ? 'New template' : edit ? 'Edit template' : 'Template'),
+      h('p', { class: 'small muted' }, edit ? (isLead ? 'Regulation text is locked. Remove points (with a reason) and add your own company points, then Finalise template.'
+        : 'Set the template shell. The lead auditor you name sees the points, removes or adds points, and finalises the template.')
+        : canEdit ? `View only. Click "Edit template" to change the ${isLead ? 'points' : 'shell'}.` : status === 'final' && t.lead_id ? 'Finalised. To change it, re-open it with a reason.' : 'View only.'),
+      settings,
+      pointsVisible ? h('div', { class: 'sticky' }, h('div', { class: 'row', style: 'justify-content:space-between' }, stat, h('div', { class: 'row' }, msg, btns)),
+        h('div', { class: 'row', style: 'margin-top:6px' }, search, cfg.mode === 'points' ? '' : bgT))
+        : h('div', { class: 'panel row', style: 'justify-content:space-between' }, h('span', { class: 'small muted' }, isNew ? '' : `${n} lines in the shell · ${t.points_removed} points removed and ${t.company_points} company points added by the lead auditor`), h('div', { class: 'row' }, msg, btns)),
+      pointsVisible ? body : null);
+  }
+  page();
 }
 
+// ---------- audit ----------
 // ---------- picked people / rooms / equipment / products ----------
 // Platform with the link on: picked from Medhanta (identity / master data), saved with id + values as at saving.
 // Standalone or link off: typed names. "Connection to … is off" is shown as the server says it.
@@ -480,16 +590,17 @@ function refPicker({ list, kinds, onChange, disabled, placeholder }) {
 async function viewAudit(id) {
   const a = await call('GET', '/api/audits/' + id);
   const cfg = a.config; const answers = a.answers; const mode = modeOf(cfg); const A = ANSWERS[mode];
+  if (a.flow && (mode !== 'points' || DATA.points)) return viewFlowAudit(a);
   if (mode === 'points' && !DATA.points) { $app.replaceChildren(h('p', { class: 'err' }, 'This audit uses audit points, which are not loaded on this server.')); return; }
   const ui = { q: '', filter: 'all', showBg: false, open: new Set() };
   const lines = auditLines(DATA, cfg);
   const status = h('span', { class: 'small muted' });
   let timer = null, saving = Promise.resolve();
   const closed = () => a.status !== 'open';
-  const ro = () => closed() || !can('audit.audit.perform');
+  const ro = () => closed() || !qa(); // one-person audits (before round 1): the HoD's only
   // header people / rooms: older audits had one typed auditor text
-  const hd = { auditors: a.header?.auditors?.length ? a.header.auditors : a.auditor && !PLATFORM() ? [{ name: a.auditor }] : [], auditees: a.header?.auditees || [], rooms: a.header?.rooms || [] };
-  const fields = () => ({ answers, header: hd, name: fName.value, ...(PLATFORM() ? {} : { site: fSite.value }), audit_date: fDate.value });
+  const hd = { auditors: a.header?.auditors?.length ? a.header.auditors : [], auditees: a.header?.auditees || [], rooms: a.header?.rooms || [] };
+  const fields = () => ({ answers, header: hd, name: fName.value, audit_date: fDate.value });
   function queueSave() {
     status.textContent = 'Saving…'; dirty = true; clearTimeout(timer);
     timer = setTimeout(() => { saving = saving.then(async () => {
@@ -498,7 +609,7 @@ async function viewAudit(id) {
     }); }, 700);
   }
   const fName = h('input', { type: 'text', value: a.name, oninput: () => queueSave(), disabled: ro() });
-  const fSite = h('input', { type: 'text', value: a.site || '', placeholder: 'Site / plant', oninput: () => queueSave(), disabled: PLATFORM() || ro() });
+  const fSite = h('input', { type: 'text', value: a.site || '', placeholder: 'Site / plant', oninput: () => queueSave(), disabled: true });
   // the server returns what it saved (values from Medhanta as at saving): keep the page in step without redrawing
   function syncSaved(r) {
     if (!r?.header) return;
@@ -606,7 +717,7 @@ async function viewAudit(id) {
     await call('PUT', '/api/audits/' + id, { ...fields(), status: to });
     dirty = false; route();
   } }, closed() ? 'Re-open audit' : 'Close audit');
-  if (!can('audit.audit.close') || a.status === 'withdrawn') closeBtn.style.display = 'none';
+  if (!qa() || a.status === 'withdrawn') closeBtn.style.display = 'none';
   counts(); drawBody();
   $app.replaceChildren(
     h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Audit'), h('div', { class: 'row' },
@@ -623,10 +734,19 @@ async function viewAudit(id) {
 // ---------- print / PDF ----------
 async function viewPrint(id) {
   const a = await call('GET', '/api/audits/' + id);
+  if (a.hod_view || a.lead_view) return $app.replaceChildren(h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')),
+    h('p', { class: 'notice' }, a.hod_view ? 'Print is available to the HoD after the audit is closed.' : 'Print is not available to this role.'));
   const cfg = a.config; const ans = a.answers; const mode = modeOf(cfg); const A = ANSWERS[mode];
   const lines = auditLines(DATA, cfg); const s = lineStats(lines, ans);
-  const tb = h('table', {}, h('tr', {}, h('th', {}, 'Reference'), h('th', {}, mode === 'points' ? 'Audit point' : 'Check point (regulation text)'), h('th', {}, 'Answer'), h('th', {}, A.note)));
-  const cell = (v) => h('td', { class: POS.has(v.a) ? 'aYes' : NEG.has(v.a) ? 'aNo' : '' }, (v.a || '–') + (v.grade ? ` (${v.grade})` : ''));
+  const tb = h('table', {}, h('tr', {}, h('th', {}, 'Reference'), h('th', {}, mode === 'points' ? 'Audit point' : 'Check point (regulation text)'), h('th', {}, a.flow ? 'Status' : 'Answer'), h('th', {}, a.flow ? 'Evidence, observation, risks, sign-offs' : A.note)));
+  const cell = (v) => h('td', { class: POS.has(v.a) ? 'aYes' : NEG.has(v.a) ? 'aNo' : PART.has(v.a) ? 'aPart' : '', style: 'white-space:pre-line' }, (v.a || '–') + (v.grade ? ` (${v.grade})` : '') + (v.cond ? '\nCondition: ' + v.cond : ''));
+  const ppl = a.flow ? Object.fromEntries((a.people || []).map((x) => [x.id, x.name])) : {};
+  const by = (b, w) => b && `${w}: ${b.name}, ${fmtDate(b.at)}${b.c ? ' – ' + b.c : ''}`;
+  const names = (v) => (v.links || []).map((x) => `${KIND_LABEL[x.kind]}: ${refLabel(x)}`).join('; ');
+  const noteOf = (l, v) => (!a.flow ? [v.note, names(v) && 'Names: ' + names(v)].filter(Boolean).join('\n') : [v.ev && 'Evidence: ' + v.ev, v.note && 'Observation: ' + v.note, v.risks?.length && 'Risks:\n' + riskText(v.risks),
+    (() => { const g = assigneeOf(a.flow, l); const p = (w, id, d) => (id || d ? `${w}: ${[ppl[id], d && '(' + d + ')'].filter(Boolean).join(' ')}` : '');
+      return [p('Auditor', g.answerer, g.dept), p('Verifier', g.verifier, g.vdept), p('Re-verifier', g.reverifier, g.rdept)].filter(Boolean).join('\n'); })(),
+    by(v.ans, 'Answered'), by(v.ver, 'Verified'), by(v.rev, 'Re-verified'), v.back && `Sent back by ${v.back.name}: ${v.back.reason}`, stateOf(v) && 'State: ' + STATES[stateOf(v)]].filter(Boolean).join('\n'));
   for (const [area, ls] of byArea(lines)) {
     if (!ls.length) continue;
     tb.append(h('tr', {}, h('th', { colspan: 4 }, AREA_NAMES[area])));
@@ -636,8 +756,7 @@ async function viewPrint(id) {
       else if (l.kind === 'other') { ref = l.item.ref; text = 'Other requirement (check the clause): ' + l.text; }
       else if (l.kind === 'unit') { ref = l.item.ref + (l.item.refs?.length ? '\nAlso: ' + l.item.refs.join(' · ') : ''); text = l.text; }
       else { ref = pointRefs(l.point).join('\n'); text = (l.point.modality === 'should' ? '(Recommended) ' : '') + l.point.question + (l.point.verify ? '\nVerify: ' + l.point.verify : '') + (l.point.evidence?.length ? '\nEvidence: ' + evText(l.point.evidence) : ''); }
-      const names = (v.links || []).map((x) => `${KIND_LABEL[x.kind]}: ${refLabel(x)}`).join('; ');
-      tb.append(h('tr', {}, h('td', { style: 'white-space:pre-line' }, ref), h('td', { style: 'white-space:pre-line' }, text), cell(v), h('td', { style: 'white-space:pre-line' }, [v.note, names && 'Names: ' + names].filter(Boolean).join('\n'))));
+      tb.append(h('tr', {}, h('td', { style: 'white-space:pre-line' }, ref), h('td', { style: 'white-space:pre-line' }, text), cell(v), h('td', { style: 'white-space:pre-line' }, noteOf(l, v))));
     }
   }
   const rem = Object.entries(cfg.removed);
@@ -646,10 +765,10 @@ async function viewPrint(id) {
   $app.replaceChildren(h('div', { class: 'rep' },
     h('div', { class: 'row noprint', style: 'margin-bottom:10px' }, h('a', { class: 'btn pri', href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('button', { class: 'btn', onclick: () => window.print() }, 'Print'), h('a', { class: 'btn', href: '#/audit/' + id }, 'Back to audit')),
     h('h1', {}, a.name),
-    h('p', {}, [a.site && 'Site: ' + a.site, a.auditor && 'Auditor: ' + a.auditor, a.header?.auditees?.length && 'Auditees: ' + a.header.auditees.map((x) => x.name).join(', '),
-      a.header?.rooms?.length && 'Rooms / areas: ' + a.header.rooms.map(refLabel).join(', '), a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status + (a.withdrawn_reason ? ' (' + a.withdrawn_reason + ')' : '')].filter(Boolean).join(' · ')),
+    h('p', {}, [a.site && 'Site: ' + a.site, a.auditor && (a.flow ? 'Lead auditor: ' : 'Auditor: ') + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
     mode === 'points' && isBeta() ? h('p', { class: 'small' }, h('b', {}, 'Audit points: ' + BETA)) : null,
     h('p', { class: 'small' }, 'Template: ', a.template_name, ' · Markets: ', cfg.markets.map((m) => MARKETS[m].label).join(', '), ' · Plant types: ', ['general GMP', ...cfg.plants].join(', ')),
+    a.flow ? h('p', {}, h('b', {}, `Internal audit · ${s.total} lines: Compliant ${s.yes} · Partially ${s.partial} · Conditionally ${s.cond} · Not compliant ${s.no} · N/A ${s.na} · not answered ${s.total - s.done}`)) :
     h('p', {}, h('b', {}, `${s.total} ${mode === 'points' ? 'lines (audit points + other requirements)' : 'check points'}: ${mode === 'points' ? 'Compliant/Yes' : 'Yes'} ${s.yes} · ${mode === 'points' ? 'Not compliant/No' : 'No'} ${s.no} · N/A ${s.na} · not answered ${s.total - s.yes - s.no - s.na}`)),
     tb,
     rem.length ? [h('h2', {}, 'Removed from the template'), h('table', {}, h('tr', {}, h('th', {}, 'Removed'), h('th', {}, 'Reason')), rem.map(([k, why]) => h('tr', {}, h('td', {}, remName(k)), h('td', {}, why))))] : null,
@@ -681,6 +800,52 @@ function viewAsk() {
   }
   $app.replaceChildren(h('h1', {}, 'Ask'), h('div', { class: 'notice' }, 'Answers show the regulation text that applies. Check the clause yourself before relying on it.'), askForm());
 }
+// ---------- fix advice (owner 22 Nov) ----------
+// The user types an observation (inspection finding or internal audit "Not compliant" note) and gets a suggested fix plan.
+// The server runs it as a job (2-4 minutes) and the page polls. The plan shows plain steps only: no sources.
+const FIX_SECS = [['immediate_actions', 'Immediate actions'], ['investigation', 'Investigation and impact review'],
+  ['capa', 'Corrective and preventive actions (CAPA)'], ['site_wide_check', 'Check the rest of the site'],
+  ['evidence', 'Evidence to prepare'], ['common_mistakes', 'Common mistakes to avoid'], ['general_requests', 'General points for your response']];
+function viewFix() {
+  if (!ME.fix) {
+    $app.replaceChildren(h('h1', {}, 'Fix advice'), h('div', { class: 'notice' }, 'Fix advice suggests how to correct an inspection or audit observation: immediate actions, investigation, CAPA, evidence and common mistakes. ',
+      'It is not switched on yet.'));
+    return;
+  }
+  const q = h('textarea', { placeholder: 'Paste or type the observation, e.g. "Identity of each incoming component is not tested before use; supplier certificates of analysis are accepted without verifying their reliability."', maxlength: 3000, style: 'min-height:140px' });
+  const pl = new Set();
+  const out = h('div', { class: 'askout' });
+  const go = h('button', { class: 'btn pri', onclick: async () => {
+    if (q.value.trim().length < 20) { q.focus(); return; }
+    go.disabled = true; out.replaceChildren(h('p', { class: 'muted' }, 'Preparing the fix plan… this takes about 2–4 minutes. You can stay on this page.'));
+    try {
+      let r = await call('POST', '/api/fix', { observation: q.value, plants: [...pl] });
+      while (r.status === 'running' && r.job !== undefined) {
+        const job = r.job; await new Promise((ok) => setTimeout(ok, 5000));
+        r = await call('GET', '/api/fix/' + job); if (r.status === 'running') r.job = job;
+      }
+      showFix(r);
+    } catch (e) { out.replaceChildren(h('p', { class: 'err' }, e.message)); }
+    go.disabled = false;
+  } }, 'Get fix advice');
+  function showFix(r) {
+    out.replaceChildren();
+    if (r.status !== 'answered') { out.append(h('div', { class: 'notice' }, r.message || 'The fix advice service is not available right now. Please try again later.')); return; }
+    if (r.grade) out.append(h('p', {}, h('b', {}, 'Likely grade (estimate): '), h('span', { class: 'badge' }, r.grade.estimate), ' ', h('span', { class: 'small muted' }, r.grade.why)));
+    for (const [k, label] of FIX_SECS) {
+      const steps = r.sections?.[k] || []; if (!steps.length) continue;
+      out.append(h('div', { class: 'panel' }, h('h3', {}, label), h('ol', {}, steps.map((t) => h('li', {}, t)))));
+    }
+    out.append(h('div', { class: 'notice' }, r.footer || 'Suggestion - check with your QA.'));
+  }
+  $app.replaceChildren(h('h1', {}, 'Fix advice'),
+    h('div', { class: 'notice' }, 'Describe one observation. You get a suggested fix plan. It is a suggestion: check it with your QA before acting.'),
+    h('div', { class: 'askform' }, h('div', { class: 'panel' }, q,
+      h('p', { class: 'small muted', style: 'margin:8px 0 4px' }, 'Plant type (optional):'),
+      h('div', { class: 'chips', style: 'margin:0 0 8px' }, Object.entries(DATA.plant_types).filter(([k]) => k !== 'all').map(([k, d]) => {
+        const c = h('span', { class: 'chip', title: d, onclick: () => { pl.has(k) ? pl.delete(k) : pl.add(k); c.classList.toggle('on'); } }, k); return c; })), go), out));
+}
+// SOP finder: the separate SOPs page was removed (owner 9 Dec); it is the "Pull corresponding SOPs" button on each point (flow.js).
 // The Ask form + answer (Ask page and the inline "Ask about this" panel). Never sends by itself: the user presses the button.
 function askForm(opts = {}) {
   const q = h('textarea', { placeholder: 'e.g. How often must water for injection be tested?', maxlength: 500 });
@@ -718,7 +883,7 @@ function askForm(opts = {}) {
 }
 // "Ask about this" under a checklist item / audit point / other requirement (lead 2c, 20 Nov): an inline panel with a
 // pre-filled, editable question built by code (askQuestionFor). Hidden when Ask is off. Nothing is sent until Send.
-function askAbout(src, markets) {
+export function askAbout(src, markets) {
   if (!ME?.ask) return null;
   const box = h('div', { class: 'askabout' }); let panel = null;
   const b = h('button', { type: 'button', class: 'btn sm', 'aria-expanded': 'false', onclick: () => {
@@ -780,17 +945,10 @@ function viewItem(id) {
 
 // ---------- account ----------
 function viewAccount() {
-  if (PLATFORM()) {
-    const RIGHTS = { 'audit.view': 'See templates, audits and exports', 'audit.template.edit': 'Create, edit and delete checklist templates',
-      'audit.audit.perform': 'Start audits and record answers, observations and findings', 'audit.audit.close': 'Close, re-open and delete audits' };
-    $app.replaceChildren(h('h1', {}, 'Account'), h('div', { class: 'panel' }, h('p', {}, ME.name, ' · ', ME.login, ' · ', ME.company),
-      h('h3', {}, 'Your rights in Medhanta CLEAR'), h('ul', {}, ME.permissions.map((c) => h('li', {}, RIGHTS[c] || c))),
-      h('p', { class: 'small muted' }, 'Your login, password and rights are managed in Medhanta. Ask your administrator for changes.')));
-    return;
-  }
-  const o = h('input', { type: 'password', autocomplete: 'current-password' }); const n = h('input', { type: 'password', autocomplete: 'new-password' });
-  const m = h('div');
-  $app.replaceChildren(h('h1', {}, 'Account'), h('div', { class: 'panel' }, h('p', {}, ME.name, ' · ', ME.email, ' · ', ME.company),
-    h('h3', {}, 'Change password'), h('div', { class: 'row' }, h('label', { class: 'f' }, 'Old password', o), h('label', { class: 'f' }, 'New password (10+ characters)', n),
-      h('button', { class: 'btn pri', onclick: async () => { try { await call('POST', '/api/password', { old: o.value, new: n.value }); m.replaceChildren(h('span', { class: 'ok' }, 'Password changed ✓')); } catch (e) { m.replaceChildren(h('span', { class: 'err' }, e.message)); } } }, 'Change')), m));
+  const RIGHTS = { 'audit.template.setup': 'HoD: template shells, start audits, assign areas, re-open audits', 'audit.template.finalise': 'Lead auditor: set the points of templates handed to you, finalise them, assign your audits',
+    'audit.audit.perform': 'Audit team: answer the points assigned to you (auditor)', 'audit.audit.verify': 'Audit team: verify and re-verify points', 'audit.audit.close': 'Final approver: approve or reject the closure of audits' };
+  $app.replaceChildren(h('h1', {}, 'Account'), h('div', { class: 'panel' }, h('p', {}, ME.name, ' · ', ME.login, ' · ', ME.company),
+    h('p', {}, h('b', {}, 'Role: '), ROLES[ME.role] || ME.role),
+    h('h3', {}, 'Your rights in Medhanta CLEAR'), h('ul', {}, ME.permissions.map((c) => h('li', {}, RIGHTS[c] || c))),
+    h('p', { class: 'small muted' }, 'Your login, password and rights are managed in Medhanta. Ask your administrator for changes.')));
 }
