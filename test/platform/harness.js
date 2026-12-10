@@ -88,7 +88,7 @@ export async function startPlatform(prefix) {
   const { start } = await import('../../server.js');
   const pre = http.createServer(); const base = await listen(pre); pre.close();
   process.env.OIDC_REDIRECT_URI = `${base}/cb`;
-  const { server, deps } = await start();
+  const { server, deps, app } = await start();
   // a busy test server (load ~90): keep idle sockets longer than the slowest step, so a kept-alive socket is never closed
   // under a request that is just being sent ("fetch failed")
   server.keepAliveTimeout = 120_000; server.headersTimeout = 125_000;
@@ -150,8 +150,8 @@ export async function startPlatform(prefix) {
     const p = core.people.get(prefix + key); if (p) p.active = active;
   }
   async function close() {
-    server?.close(); coreSrv.close();
+    app?.auto?.stopWatcher(); server?.close(); coreSrv.close();
     await idSu.end(); await mdSu.end(); await auditSu.end(); await qmsSu.end();
   }
-  return { base, deps, server, idSu, mdSu, auditSu, qmsSu, applied, ids, person, browser, as, grant, setActive, close };
+  return { base, deps, server, app, idSu, mdSu, auditSu, qmsSu, applied, ids, person, browser, as, grant, setActive, close };
 }

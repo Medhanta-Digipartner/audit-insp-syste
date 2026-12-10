@@ -12,7 +12,7 @@ let P, base, deps, idSu, mdSu, auditSu, ids, person, browser, as;
 test.before(async () => {
   P = await startPlatform('');
   ({ base, deps, idSu, mdSu, auditSu, ids, person, browser, as } = P);
-  assert.deepEqual(P.applied, ['0001_init.sql', '0002_withdraw_audits.sql', '0003_roles_flow.sql', '0004_ai_usage.sql'], 'this file runs first on the fresh database');
+  assert.deepEqual(P.applied, ['0001_init.sql', '0002_withdraw_audits.sql', '0003_roles_flow.sql', '0004_ai_usage.sql', '0005_auto_assistant.sql'], 'this file runs first on the fresh database');
   const { migrate } = await import('../../db/migrate.js');
   assert.deepEqual(await migrate(`${process.env.PGTEST_SU}/audit`, { role: 'audit_owner' }), [], 'second run: up to date');
   for (const [k, login, name, active] of [['ann', 'ann', 'Ann Auditor', true], ['bob', 'bob', 'Bob Auditee', true], ['old', 'old', 'Old Leaver', false]]) {
@@ -240,6 +240,10 @@ test('PL-06 least privilege: audit_trail is insert-only, the site row and the id
   const [run] = await db`insert into auto_runs (audit_id, by_name, period_from, period_to, status) values (${aid0.id}, 'x', '2026-01-01', '2026-02-01', 'running') returning id`;
   assert.equal(await sqlstate(db`update auto_runs set status = 'done', finished = now(), drafted = 3 where id = ${run.id}`), 'ok');
   assert.equal(await sqlstate(db`update auto_runs set audit_id = ${aid0.id} where id = ${run.id}`), '42501', 'only the result columns');
+  // round 3: the bridge's job id of a run; the risk step of a run is ledger feature 'auto'
+  assert.equal(await sqlstate(db`update auto_runs set engine_job = '0123456789abcdef01234567' where id = ${run.id}`), 'ok');
+  assert.equal(await sqlstate(db`insert into ai_usage (feature, status, cost_usd) values ('auto', 'ok', 0)`), 'ok');
+  assert.equal(await sqlstate(db`insert into ai_usage (feature, status, cost_usd) values ('other', 'ok', 0)`), '23514');
   assert.equal(await sqlstate(db`delete from auto_runs`), '42501');
   await db.end();
 });

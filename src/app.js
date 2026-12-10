@@ -5,8 +5,8 @@
 // from master_data. Round 1 of the move from the CLEAR website (web/, owner 10 Dec 2026): the roles flow (HoD template
 // shell -> lead auditor sets the points and finalises -> lead assigns auditor / verifier / re-verifier + departments ->
 // answer -> verify -> re-verify -> only the final approver closes), need-to-know access (role x route), attachments,
-// closing summary, Audit Assistant report pages. No AI on the platform in round 1: Ask, fix advice, risk suggestions,
-// SOP finder and the Audit Assistant engine answer "not switched on".
+// closing summary, Audit Assistant report pages. AI features (round 2, src/ai.js) and the Audit Assistant (round 3,
+// src/auto.js) are each off unless switched on.
 // Regulation text is LOCKED: data/items.json is served read-only; templates/audits store ids, reasons, answers only.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +20,7 @@ import { asPermissions, newVerifier, challengeOf } from './signon.js';
 import { ConnectionOff, KINDS, isUuid } from './core-links.js';
 import { pdfInWorker } from './pdf-worker.js';
 import { aiConfig, aiPost } from './ai.js';
+import { autoAssistant } from './auto.js';
 
 export const PRODUCT = 'Medhanta CLEAR'; // owner 20 Nov 2026; product key stays 'audit'
 
@@ -552,6 +553,13 @@ export function createApp(deps) {
     const nowList = (Array.isArray(r.do_now) ? r.do_now : []).map(txt).filter(Boolean).slice(0, 8).map((x) => x.slice(0, 600));
     return { status: 'ok', overall, now: nowList, risks };
   }
+  // Audit Assistant (round 3): src/auto.js; the watcher finds running runs again after a restart
+  const AUTO = autoAssistant({ sql, AI, aiPost, trail, DATA, auditLines, stateOf, FLOW_SET: FLOW_ANSWERS.set, GRADES, NOT_MET, riskInput, riskShape, aiRecord, siteName: SITE, HttpErr });
+  if (deps.autoWatcher !== false) AUTO.startWatcher();
+  // connected products' links + logos: https://<sub>.<PRODUCTS_HOST>/ (server.js: AUDIT_PRODUCTS_HOST, else this app's host minus "audit.")
+  const PHOST = /^[a-z0-9.-]+$/.test(deps.productsHost || '') ? deps.productsHost : '';
+  if (PHOST) SEC['Content-Security-Policy'] = SEC['Content-Security-Policy'].replace("img-src 'self' data:", `img-src 'self' data: https://${PHOST} https://*.${PHOST}`);
+
   // SOP finder: what it gets for an audit point + the observation, and the pool it searches
   const sopPayload = (pt, question, obs) => ({ question, observation: obs, verify: pt?.verify || '', evidence: pt?.evidence || [],
     clauses: (pt?.clauses || []).map((c) => ITEM.get(c.item)).filter(Boolean).map((it) => ({ ref: it.ref, text: it.text })) });
@@ -625,7 +633,7 @@ export function createApp(deps) {
           files: (await filesOf(a.id)).filter((f) => k.has(f.key)), ...(await peopleFor(u, flow)), member_view: true, own_keys: [...k] }; }
         return { ...base, answers, flow, files: u.role === 'viewer' ? [] : await filesOf(a.id), ...(await peopleFor(u, flow)), gaps: await gapsOf(flow), ...(u.role === 'viewer' ? { viewer: true } : {}) };
       }
-      if (sub === '/auto') return { status: 'none' };
+      if (sub === '/auto') return AUTO.status(a);
       if (sub === '/runs') {
         const one = (r) => ({ id: Number(r.id), started: iso(r.started), finished: iso(r.finished), by: r.by_name, status: r.status, card_set: r.card_set, rule_version: r.rule_version,
           period: `${day(r.period_from)} to ${day(r.period_to)}`, counts: r.counts || {}, drafted: r.drafted, skipped: r.skipped, risk_done: r.risk_done, message: r.message,
@@ -732,7 +740,10 @@ export function createApp(deps) {
     }
     if (sub === '/auto') {
       qaOnly(u, 'Only the HoD can run the Audit Assistant.');
-      return { status: 'unavailable', message: 'The Audit Assistant is not switched on yet.' };
+      if (!AUTO.on()) return { status: 'unavailable', message: 'The Audit Assistant is not switched on yet.' };
+      if (!open) throw new HttpErr(409, 'This audit is not open.');
+      if (modeOf(cfg) !== 'points') throw new HttpErr(400, 'The Audit Assistant works on audit-point checklists.');
+      return AUTO.start(db, a, u, b);
     }
     if (sub === '/assign') {
       if (!canAssign(u, flow)) throw new HttpErr(403, u.role === 'lead' ? 'Only the lead auditor of this audit can assign it.' : 'Only the lead auditor or the HoD can assign.');
@@ -866,7 +877,7 @@ export function createApp(deps) {
     for (const [re, pg] of PAGE_API) if (re.test(p) && !canUse(u, pg)) throw new HttpErr(403, 'This is not part of your role.');
     if (p === '/api/me') {
       return send(res, 200, { id: u.id, role: u.role, dept: '', email: u.login, login: u.login, name: u.name, company: u.company, pages: ROLE_PAGES[u.role] || ROLE_PAGES.member,
-        ask: aiOn('ask') && canUse(u, 'ask'), fix: aiOn('fix') && canUse(u, 'fix'), risk: aiOn('risk'), auto: false, sop: aiOn('sop'), data_version: DATA.version, mode: 'platform', permissions: u.permissions,
+        ask: aiOn('ask') && canUse(u, 'ask'), fix: aiOn('fix') && canUse(u, 'fix'), risk: aiOn('risk'), auto: AUTO.on(), sop: aiOn('sop'), data_version: DATA.version, mode: 'platform', permissions: u.permissions,
         links: links ? links.status() : { identity: false, master_data: false } });
     }
     if (p === '/api/password' && m === 'POST') throw new HttpErr(404, 'Passwords are managed in Medhanta.');
@@ -879,7 +890,7 @@ export function createApp(deps) {
     }
     if (p === '/api/templates' || p.startsWith('/api/templates/')) return templates(req, res, p, m, u);
     if (p === '/api/team' || p.startsWith('/api/team/')) return team(req, res, p, m, u);
-    if (p === '/api/products' && m === 'GET') return send(res, 200, { products: [] }); // connected-products panel: with the Audit Assistant (round 3)
+    if (p === '/api/products' && m === 'GET') return send(res, 200, { products: await AUTO.products(PHOST) }); // the databases the Audit Assistant reads here
 
     // audits
     if (p === '/api/audits' && m === 'GET') {
@@ -1190,5 +1201,5 @@ export function createApp(deps) {
       if (!res.headersSent) send(res, e instanceof HttpErr ? e.code : 500, { error: e instanceof HttpErr ? e.message : 'Server error' });
     }
   };
-  return { handler, DATA };
+  return { handler, DATA, auto: AUTO };
 }

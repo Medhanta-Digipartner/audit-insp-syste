@@ -6,7 +6,7 @@
 # busy server). PGTEST_ONLY="<file> ..." runs platform.test.js + those files. Never touches any other database.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-NAME=audit-pgtest
+NAME=${PGTEST_NAME:-clear-pgtest-$(date +%s)-$$}  # unique per run (never the shared audit-pgtest name)
 PORT=${PGTEST_PORT:-$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')}
 PW=$(openssl rand -hex 16)
 APW=$(openssl rand -hex 16)

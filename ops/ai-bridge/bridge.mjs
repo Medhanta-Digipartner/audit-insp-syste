@@ -6,6 +6,25 @@
 //   POST /ask   body = the Ask request (rag/api.py)                                   -> its JSON
 //   POST /fix   body = the fix advice request (fixadvice/live/api.py)                 -> its JSON
 //   GET  /health                                                                      -> {status:'ok'}
+//   POST /auto/start  {instance, payload:{audit_id, period_from, period_to, as_of, points}} -> {status:'running', job}
+//   POST /auto/status {instance, job}  -> {status: running|done|failed|unknown, checks_done, checks_total}
+//   POST /auto/result {instance, job}  -> {status:'done', result:<live/run.py JSON>} (or the status above)
+//   POST /auto/forget {instance, job}  -> {status:'ok'} (the app has stored the result: the files go)
+//   POST /auto/info   {instance}       -> {status:'ok', databases:[...]} (the products this installation reads)
+// The Audit Assistant (round 3, lead 10 Dec 2026): autoaudit/live/run.py for ONE audit's points against ONE installation's
+// own report views. Which installation = which connections file is the bridge's setting, never the app's:
+//   BRIDGE_AUTO_INSTANCES = {"demo": {"connections": "<file>", "plant": "<plant.json>", "cards": "<dirs>", "token_file": "<file>"},
+//                            "plant": "<connections file>"}       (a string = connections only)
+// A connections file names per database an env file with PGHOST/PGPORT/PGUSER/PGDATABASE and PGPASSWORD_FILE (the
+// installation's audit_reader password file, e.g. /etc/medhanta/audit-reader-<inst>.pw): run.py reads it on the host as
+// root; the container never sees it. token_file (optional, recommended when several installations share one socket):
+// the app of that installation must send its content as header "x-clear-instance-token" (AI_AUTO_TOKEN_FILE), so the demo
+// app cannot ask for the plant's data. A run may last hours: it runs DETACHED, stdin/stdout/stderr are files in
+// BRIDGE_STATE/auto (0700), the job state is a JSON file there, so an app restart (and a bridge restart, if systemd
+// leaves the child alone: KillMode=process) loses nothing; a run killed with SIGTERM still prints what it finished
+// (marked incomplete). One run per installation + audit at a time, BRIDGE_AUTO_MAX runs at once (default 2), each stopped
+// after BRIDGE_AUTO_CAP_MIN minutes (default 360, then SIGTERM = incomplete). Cards: BRIDGE_AUTO_CARDS or the instance's
+// "cards", else the engine's default = the set the live runner uses. Finished jobs are kept BRIDGE_AUTO_KEEP_DAYS (7).
 // Each call spawns the engine as the CLEAR website does (python3 -I <api.py>, JSON on stdin, JSON on stdout). The engines
 // read their own API key and keep their own spend files and caps; this bridge never reads, logs or forwards the key.
 // SOP pool: {kind:'named', name} = a pool folder from BRIDGE_POOLS ({"demo": "<dir>"}; "demo" = the engine's own default);
@@ -27,6 +46,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const AA = '/root/audit-admin';
@@ -41,6 +61,10 @@ export function bridgeConfig(env = process.env) {
     poolBuild: env.BRIDGE_POOL_BUILD || `${AA}/sopdemo/plantpool/build.py`, finder: env.BRIDGE_FINDER || `${AA}/sopdemo/finder/finder.py`,
     sopSpend: env.BRIDGE_SOP_SPEND || `${AA}/sopdemo/live/spend.json`,
     pools: (() => { try { return JSON.parse(env.BRIDGE_POOLS || '{}'); } catch { return {}; } })(),
+    autoCmd: env.BRIDGE_AUTO_CMD || `${AA}/autoaudit/live/run.py`, autoCards: env.BRIDGE_AUTO_CARDS || '',
+    autoInstances: (() => { try { const o = JSON.parse(env.BRIDGE_AUTO_INSTANCES || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; } })(),
+    autoMax: Number(env.BRIDGE_AUTO_MAX) > 0 ? Number(env.BRIDGE_AUTO_MAX) : 2, autoCapMin: Number(env.BRIDGE_AUTO_CAP_MIN) > 0 ? Number(env.BRIDGE_AUTO_CAP_MIN) : 360,
+    autoKeepDays: Number(env.BRIDGE_AUTO_KEEP_DAYS) > 0 ? Number(env.BRIDGE_AUTO_KEEP_DAYS) : 7,
     timeout: { risk: 20 * 60e3, sop: 8 * 60e3, ask: 60e3, fix: 15 * 60e3, build: 30 * 60e3 },
   };
 }
@@ -103,11 +127,98 @@ async function handle(C, kind, body) {
   return json(r.out) || NA;
 }
 
+// ---------- Audit Assistant jobs (round 3) ----------
+const JOB_RE = /^[0-9a-f]{24}$/; const DAY_RE = /^\d{4}-\d{2}-\d{2}$/; const POINT_RE = /^[A-Za-z0-9_.:-]{1,60}$/;
+function instanceOf(C, name) {
+  if (typeof name !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(name)) return null;
+  const v = Object.hasOwn(C.autoInstances, name) ? C.autoInstances[name] : null;
+  if (typeof v === 'string') return { connections: v };
+  return v && typeof v === 'object' && typeof v.connections === 'string' ? v : null;
+}
+const autoDir = (C) => { const d = path.join(C.state, 'auto'); fs.mkdirSync(d, { recursive: true, mode: 0o700 }); return d; };
+const jobFile = (C, id, ext) => path.join(autoDir(C), `${id}.${ext}`);
+const readJob = (C, id) => { try { return JSON.parse(fs.readFileSync(jobFile(C, id, 'json'), 'utf8')); } catch { return null; } };
+const writeJob = (C, j) => { const f = jobFile(C, j.id, 'json'); fs.writeFileSync(f + '.tmp', JSON.stringify(j), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); };
+// alive = the pid is still THIS engine run (a pid can be reused after a long time)
+function alive(C, j) {
+  if (!j.pid) return false;
+  try { process.kill(j.pid, 0); } catch { return false; }
+  try { return fs.readFileSync(`/proc/${j.pid}/cmdline`, 'utf8').includes(C.autoCmd); } catch { return true; }
+}
+function progressOf(C, id) { // the last "AA_PROGRESS n M" line of the engine's stderr; nothing else of it is used
+  let t = ''; try { const fd = fs.openSync(jobFile(C, id, 'err'), 'r'); const st = fs.fstatSync(fd); const n = Math.min(st.size, 4096);
+    const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, st.size - n); fs.closeSync(fd); t = b.toString('utf8'); } catch { return {}; }
+  const m = [...t.matchAll(/^AA_PROGRESS (\d+) (\d+)$/gm)].at(-1); return m ? { checks_done: Number(m[1]), checks_total: Number(m[2]) } : {};
+}
+// a running job whose process ended: its stdout is the answer (a run stopped with SIGTERM prints what it finished)
+function settle(C, j) {
+  if (j.status !== 'running') return j;
+  if (alive(C, j)) {
+    if (Date.now() - Date.parse(j.started) > C.autoCapMin * 60e3 && !j.stopped) { try { process.kill(j.pid, 'SIGTERM'); } catch {} j.stopped = new Date().toISOString(); writeJob(C, j); }
+    return j;
+  }
+  let out = ''; try { out = fs.readFileSync(jobFile(C, j.id, 'out'), 'utf8'); } catch {}
+  const r = json(out.trim().split('\n').at(-1) || '');
+  Object.assign(j, { status: r ? 'done' : 'failed', finished: new Date().toISOString(), pid: null }); writeJob(C, j);
+  return j;
+}
+const allJobs = (C) => { try { return fs.readdirSync(autoDir(C)).filter((f) => /^[0-9a-f]{24}\.json$/.test(f)).map((f) => readJob(C, f.slice(0, 24))).filter(Boolean); } catch { return []; } };
+function autoClean(C) { // finished jobs older than the keep time go (their files may hold record ids)
+  const old = Date.now() - C.autoKeepDays * 86400e3;
+  for (const j of allJobs(C)) if (j.status !== 'running' && Date.parse(j.finished || j.started) < old) autoForget(C, j.id);
+}
+function autoForget(C, id) { for (const e of ['json', 'in', 'out', 'err']) fs.rmSync(jobFile(C, id, e), { force: true }); }
+function autoStart(C, inst, name, payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const pts = Array.isArray(p.points) ? p.points : null;
+  if (!DAY_RE.test(p.period_from || '') || !DAY_RE.test(p.period_to || '') || (p.as_of && !DAY_RE.test(p.as_of)) || !pts || !pts.length || pts.length > 5000
+    || !pts.every((x) => typeof x === 'string' && POINT_RE.test(x)) || !/^[A-Za-z0-9_-]{1,40}$/.test(String(p.audit_id ?? ''))) return { status: 'unavailable', message: 'Bad Audit Assistant request.' };
+  autoClean(C);
+  const running = allJobs(C).map((j) => settle(C, j)).filter((j) => j.status === 'running');
+  const same = running.find((j) => j.instance === name && j.audit === String(p.audit_id));
+  if (same) return { status: 'running', job: same.id, already: true };
+  if (running.length >= C.autoMax) return { status: 'busy', message: 'The Audit Assistant is busy with other audits. Please try again later.' };
+  const id = crypto.randomBytes(12).toString('hex');
+  const q = { audit_id: `${name}-${p.audit_id}`, period_from: p.period_from, period_to: p.period_to, as_of: p.as_of || p.period_to, points: pts };
+  fs.writeFileSync(jobFile(C, id, 'in'), JSON.stringify(q), { mode: 0o600 });
+  const fd = (e, flag) => fs.openSync(jobFile(C, id, e), flag, 0o600);
+  const io = [fd('in', 'r'), fd('out', 'w'), fd('err', 'w')];
+  const env = { ...process.env, AA_CONNECTIONS: inst.connections, AA_PARTIAL_DIR: path.join(autoDir(C), 'partial') };
+  if (inst.plant) env.AA_PLANT = inst.plant;
+  if (inst.cards || C.autoCards) env.AA_CARDS = inst.cards || C.autoCards;
+  let ch;
+  try { ch = spawn(C.python, ['-I', C.autoCmd], { detached: true, stdio: io, env }); } finally { for (const f of io) fs.closeSync(f); }
+  const j = { id, instance: name, audit: String(p.audit_id), started: new Date().toISOString(), pid: ch.pid || null, status: ch.pid ? 'running' : 'failed', points: pts.length };
+  writeJob(C, j);
+  ch.on('error', () => {});
+  ch.on('exit', () => { const k = readJob(C, id); if (k) settle(C, k); });
+  ch.unref();
+  return { status: 'running', job: id };
+}
+async function handleAuto(C, op, body, headers) {
+  const name = body.instance; const inst = instanceOf(C, name);
+  if (!inst) return { status: 'unavailable', message: 'The Audit Assistant is not set up for this installation.' };
+  if (inst.token_file) {
+    let tok = ''; try { tok = fs.readFileSync(inst.token_file, 'utf8').trim(); } catch {}
+    if (!tok || headers['x-clear-instance-token'] !== tok) return { status: 'unavailable', message: 'The Audit Assistant is not set up for this installation.' };
+  }
+  if (op === 'info') { try { return { status: 'ok', databases: Object.keys(JSON.parse(fs.readFileSync(inst.connections, 'utf8'))).filter((k) => /^[a-z0-9_]{1,60}$/.test(k)).sort() }; } catch { return { status: 'ok', databases: [] }; } }
+  if (op === 'start') return autoStart(C, inst, name, body.payload);
+  const id = String(body.job || ''); const j0 = JOB_RE.test(id) ? readJob(C, id) : null;
+  if (!j0 || j0.instance !== name) return { status: 'unknown' };
+  if (op === 'forget') { if (j0.status === 'running' && alive(C, j0)) return { status: 'running' }; autoForget(C, id); return { status: 'ok' }; }
+  const j = settle(C, j0);
+  const st = { status: j.status, started: j.started, finished: j.finished || null, ...progressOf(C, id) };
+  if (op === 'status' || j.status !== 'done') return st;
+  let out = ''; try { out = fs.readFileSync(jobFile(C, id, 'out'), 'utf8'); } catch {}
+  return { ...st, result: json(out.trim().split('\n').at(-1) || '') || { status: 'unavailable', message: 'The Audit Assistant could not run.' } };
+}
+
 export function bridgeServer(C) {
   return http.createServer((req, res) => {
     const reply = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (req.method === 'GET' && req.url === '/health') return reply(200, { status: 'ok' });
-    const kind = { '/risk': 'risk', '/sop': 'sop', '/ask': 'ask', '/fix': 'fix' }[req.url];
+    const kind = { '/risk': 'risk', '/sop': 'sop', '/ask': 'ask', '/fix': 'fix' }[req.url] || (/^\/auto\/(start|status|result|forget|info)$/.test(req.url) ? req.url.slice(1) : null);
     if (req.method !== 'POST' || !kind) return reply(404, { error: 'not found' });
     if (C.tokenFile) {
       let tok = ''; try { tok = fs.readFileSync(C.tokenFile, 'utf8').trim(); } catch {}
@@ -118,7 +229,8 @@ export function bridgeServer(C) {
     req.on('end', async () => {
       if (res.headersSent) return;
       const body = json(Buffer.concat(parts).toString('utf8')); if (!body) return reply(400, { error: 'bad json' });
-      const t0 = Date.now(); const r = await handle(C, kind, body).catch(() => NA);
+      const t0 = Date.now(); const r = await (kind.startsWith('auto/') ? handleAuto(C, kind.slice(5), body, req.headers) : handle(C, kind, body)).catch(() => NA);
+      if (kind === 'auto/status' && r.status === 'running') return reply(200, r); // polled often: not logged
       console.log(`clear-ai ${kind} ${typeof r.status === 'string' ? r.status.slice(0, 20) : '?'} ${((Date.now() - t0) / 1000).toFixed(1)}s`);
       reply(200, r);
     });

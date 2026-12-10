@@ -4,8 +4,10 @@
 // on 0.0.0.0; links: IDENTITY_DATABASE_URL (employee_v1 + permission_grant_v1: people and their audit rights),
 // MASTER_DATA_DATABASE_URL (room_v1, equipment_v1, product_v1). SITE_NAME: the site's name shown in audits.
 // QMS_DATABASE_URL (document_text_v1: the SOP finder's pool). AI features (round 2): each OFF unless switched on, see
-// src/ai.js (AI_ENGINE_URL, AI_<FEATURE>_ENABLED, AI_<FEATURE>_CAP_USD, AI_ENGINE_TOKEN_FILE, AI_SOP_POOL). The Audit
-// Assistant runs come in round 3.
+// src/ai.js (AI_ENGINE_URL, AI_<FEATURE>_ENABLED, AI_<FEATURE>_CAP_USD, AI_ENGINE_TOKEN_FILE, AI_SOP_POOL). Audit
+// Assistant (round 3, src/auto.js): AI_AUTO_ENABLED=1 + AI_AUTO_INSTANCE (+ AI_AUTO_TOKEN_FILE, AI_AUTO_RUN_CAP_USD).
+// AUDIT_PRODUCTS_HOST: the host the connected products live under (default: this app's host from OIDC_REDIRECT_URI minus
+// its first label, e.g. audit.demo.example -> demo.example).
 // MEDHANTA_SIMULATED=1: a simulated plant whose clock runs on fictional dates; every screen says so.
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +26,7 @@ export async function start() {
   const links = coreLinks({ identityUrl: nz(env.IDENTITY_DATABASE_URL), masterDataUrl: nz(env.MASTER_DATA_DATABASE_URL), qmsUrl: nz(env.QMS_DATABASE_URL) });
   const deps = { mode: 'platform', store: pgStore(env.AUDIT_DATABASE_URL), links, siteName: nz(env.SITE_NAME), ai: aiConfig(env),
     signOn: oidcSignOn({ issuer: env.OIDC_ISSUER.replace(/\/$/, ''), clientId: nz(env.OIDC_CLIENT_ID) || 'audit', clientSecret: env.OIDC_CLIENT_SECRET, redirectUri: env.OIDC_REDIRECT_URI }),
+    productsHost: nz(env.AUDIT_PRODUCTS_HOST) || (() => { try { const h = new URL(env.OIDC_REDIRECT_URI).hostname; return /^[\d.]+$/.test(h) || h.split('.').length < 3 ? '' : h.split('.').slice(1).join('.'); } catch { return ''; } })(),
     cookieSecure: env.COOKIE_SECURE !== 'false', host: nz(env.HOST) || '0.0.0.0', port: Number(env.PORT || 3000) };
   const app = createApp({ ...deps, dataFile: env.WEB_DATA, simulated: env.MEDHANTA_SIMULATED === '1' });
   const server = http.createServer(app.handler);
