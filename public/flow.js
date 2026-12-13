@@ -10,7 +10,7 @@ import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLE
   stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
   byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine } from './app.js';
-import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill } from './ui.js'; // UI revamp (owner 13 Dec 2026)
+import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
 const SHORT = { 'Partially compliant': 'Partially', 'Conditionally compliant': 'Conditionally', 'Not compliant': 'Not compliant', Compliant: 'Compliant', 'N/A': 'N/A' };
@@ -178,7 +178,7 @@ function productsPanel(list) {
   const card = (p) => {
     const badge = h('span', { class: 'pinit' }, initials(p.name));
     const img = p.logo ? h('img', { src: p.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(badge) }) : badge;
-    return h('a', { class: 'pcard', href: p.url, target: '_blank', rel: 'noopener' }, h('span', { class: 'plogo' }, img), h('span', { class: 'pname' }, p.name));
+    return h('a', { class: 'pcard', href: p.url, target: '_blank', rel: 'noopener', title: 'Open ' + p.name + ' (new tab)' }, h('span', { class: 'plogo' }, img), h('span', { class: 'pname' }, p.name), h('span', { class: 'pgo' }, 'Open ↗'));
   };
   return h('div', { class: 'panel' }, h('h3', {}, 'Connected products'), h('p', { class: 'small muted' }, 'The Audit Assistant reads the records of these products for this plant (read-only). Click one to open it.'),
     list.length ? h('div', { class: 'pgrid' }, list.map(card)) : h('p', { class: 'small muted' }, 'No product is connected yet.'));
@@ -191,8 +191,8 @@ export async function viewAssistant(id) {
   const tb = h('table', {}, h('tr', {}, ['Started', 'By', 'Period', 'Status', 'Result', ''].map((x) => h('th', {}, x))),
     runs.map((r) => h('tr', {}, h('td', {}, fmtDate(r.started)), h('td', {}, r.by), h('td', {}, r.period), h('td', {}, r.status + (r.source === 'command line' ? ' (command line)' : '')), h('td', { class: 'small' }, countsText(r.counts) || '–'),
       h('td', {}, r.status === 'running' ? h('span', { class: 'muted small' }, 'running…') : h('a', { class: 'btn sm', href: `#/run/${id}/${r.id}` }, 'Open report')))));
-  add($app().replaceChildren() || $app(), h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')),
-    h('h1', {}, 'Audit Assistant: ', a.name), aiNote(),
+  add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
+    pageHead('Audit Assistant: ' + a.name, 'Checks the plant data of the connected products and fills drafts. People still answer, verify and re-verify.'), aiNote(),
     qa() && a.status === 'open' && modeOf(a.config) === 'points' ? autoPanel(id, () => viewAssistant(id)) : null,
     h('div', { class: 'panel' }, h('h3', {}, 'Reports (runs of this audit)'), runs.length ? h('div', { class: 'rep tbl' }, tb) : h('p', { class: 'small muted' }, 'No run yet.')),
     productsPanel(pr.products));
@@ -255,7 +255,7 @@ export async function viewRun(id) {
       return h('div', { class: 'crow' }, h('span', { class: 'clbl' }, k), h('span', { class: 'ctrack' }, h('span', { class: 'cfill ' + cls, style: `width:${pct}%` })), h('span', { class: 'cval' }, `${n} (${pct}%)`)); }));
   const runOn = r.started ? new Date(r.started).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
   add($app().replaceChildren() || $app(),
-    h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/assistant/' + id }, '← Audit Assistant'), h('a', { class: 'btn sm', href: '#/audit/' + id }, 'Audit'),
+    h('div', { class: 'row noprint', style: 'margin-bottom:12px' }, h('a', { class: 'back', href: '#/assistant/' + id }, '← Audit Assistant'), h('a', { class: 'btn sm', href: '#/audit/' + id }, 'Audit'),
       h('span', { style: 'flex:1' }), h('button', { class: 'btn sm', onclick: () => window.print() }, 'Print / PDF'),
       h('a', { class: 'btn sm', href: `/api/audits/${id}/runs/${r.id}/export.xlsx` }, 'Excel')),
     h('div', { class: 'panel rhead' }, h('h1', {}, 'Audit Assistant report'),
@@ -290,15 +290,20 @@ export async function viewFlowAudit(a) {
   const ui = { q: '', filter: qa() || own ? 'all' : 'mine', open: new Set() };
   const focus = sessionStorage.getItem('mac_focus'); if (focus) { sessionStorage.removeItem('mac_focus'); ui.q = focus.toLowerCase(); ui.filter = 'all'; } // "Open this point" from a report
   const stat = h('div', { class: 'stat' }); const msg = h('span', { class: 'small muted' });
+  // steps bar (UI revamp 13 Dec): where this audit is, from what this person's page knows
+  const stepHold = h('div');
+  const stepAt = () => { const s = lineStats(lines, answers); const f = flowStats(lines, answers); return auditStep({ status: a.status, planned: a.planned, total: s.total, answered: s.done, reverified: f.reverified }); };
   const allLines = auditLines(DATA, cfg); // the area team needs every line of the audit, not only the member's own
   const ctx = (l) => ({ user: ME, open: open(), v: answers[l.key], asg: assigneeOf(flow, l, allLines) });
   const mineNow = (l) => { const c = ctx(l); const st = stateOf(c.v); return ((st === '' || st === 'returned') && !flowCan('answer', c)) || (st === 'answered' && !flowCan('verify', c)) || (st === 'verified' && !flowCan('reverify', c)); };
   function counts() {
     const s = lineStats(lines, answers); const f = flowStats(lines, answers); const my = lines.filter(mineNow).length;
-    stat.replaceChildren(h('b', {}, s.done), ` of ${s.total} answered · `, h('span', { class: 'ok' }, `Compliant ${s.yes}`), ` · Partially ${s.partial} · Conditionally ${s.cond} · `,
-      h('span', { class: 'err' }, `Not compliant ${s.no}`), ` · N/A ${s.na}`, h('br'),
-      `To verify ${f.answered} · to re-verify ${f.verified} · `, h('b', {}, `re-verified ${f.reverified}`), f.returned ? ` · sent back ${f.returned}` : '', ' · ', h('span', { class: 'mywork' }, `your work: ${my}`));
-    for (const [el, keys] of areaCounters) el.textContent = areaText(keys);
+    stat.replaceChildren(h('div', { class: 'statchips' }, h('span', { class: 'pill pill-brand' }, `${s.done} of ${s.total} answered`), pill(`Compliant ${s.yes}`, 'ok'), pill(`Partially ${s.partial}`, 'warn'),
+      pill(`Conditionally ${s.cond}`, 'warn'), pill(`Not compliant ${s.no}`, 'bad'), pill(`N/A ${s.na}`, 'muted')),
+      h('div', { class: 'statchips', style: 'margin-top:6px' }, pill(`To verify ${f.answered}`, 'info'), pill(`to re-verify ${f.verified}`, 'info'), pill(`re-verified ${f.reverified}`, 'ok'),
+        f.returned ? pill(`sent back ${f.returned}`, 'bad') : null, h('span', { class: 'pill pill-brand mywork' }, `your work: ${my}`)));
+    for (const [el, keys, bar] of areaCounters) { el.textContent = areaText(keys); if (bar) bar.firstChild.style.width = (keys.length ? Math.round(100 * keys.filter((k) => answers[k]?.a).length / keys.length) : 0) + '%'; }
+    stepHold.replaceChildren(stepper(stepAt(), !open()));
   }
   const want = (key) => {
     const l = LINE.get(key); const v = answers[key]; const st = stateOf(v);
@@ -375,10 +380,10 @@ export async function viewFlowAudit(a) {
     const note = h('textarea', { class: 'short', placeholder: 'Observation' }); note.value = v.note || d?.note || '';
     const rb = riskBlock(v, { id, key: l.key, form: () => ({ a: cur, note: note.value, ev: ev.value, cond: cond.value }) });
     const notmet = h('div', {}, rb.el);
-    const condL = h('label', { class: 'f' }, 'Condition', cond);
-    const show = () => { condL.style.display = cur === 'Conditionally compliant' ? '' : 'none'; notmet.style.display = NOT_MET.has(cur) ? '' : 'none'; btns.forEach((b, i) => b.classList.toggle('on', FLOW_ANSWERS.set[i] === cur)); };
-    const btns = FLOW_ANSWERS.set.map((x) => h('button', { type: 'button', class: STATUS_CLS(x), onclick: () => { cur = x; show(); } }, SHORT[x]));
-    const submit = h('button', { class: 'btn pri sm', onclick: async () => {
+    const condL = h('label', { class: 'f' }, h('span', {}, 'Condition', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')), cond);
+    const show = () => { condL.style.display = cur === 'Conditionally compliant' ? '' : 'none'; notmet.style.display = NOT_MET.has(cur) ? '' : 'none'; btns.forEach((b, i) => { b.classList.toggle('on', FLOW_ANSWERS.set[i] === cur); b.setAttribute('aria-pressed', String(FLOW_ANSWERS.set[i] === cur)); }); };
+    const btns = FLOW_ANSWERS.set.map((x) => h('button', { type: 'button', class: STATUS_CLS(x), title: x, onclick: () => { cur = x; show(); err.textContent = ''; } }, SHORT[x]));
+    const submit = h('button', { class: 'btn pri', onclick: async () => {
       err.textContent = '';
       if (!cur) { err.textContent = 'Choose a status.'; return; }
       if (cur === 'Conditionally compliant' && !cond.value.trim()) { err.textContent = 'Write the condition.'; cond.focus(); return; }
@@ -402,7 +407,8 @@ export async function viewFlowAudit(a) {
     } }, 'Pull corresponding SOPs') : null;
     const f = h('div', { class: 'aform' }, d ? autoNote(d, true) : null, h('label', { class: 'f' }, 'Evidence seen', ev), h('label', { class: 'f' }, 'Observation', note),
       sopBtn ? h('div', { class: 'row' }, sopBtn) : null, sopBox, fileList(l.key, true),
-      h('div', { class: 'small', style: 'margin-top:6px' }, h('b', {}, 'Compliance')), h('div', { class: 'ans st5' }, btns), condL, notmet, h('div', { class: 'row' }, submit, err));
+      h('div', { class: 'formlbl', id: 'cl-' + l.key.replace(/\W/g, '') }, 'Compliance', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')), h('div', { class: 'ans st5', role: 'group', 'aria-labelledby': 'cl-' + l.key.replace(/\W/g, '') }, btns), condL, notmet,
+      h('div', { class: 'row submitrow' }, submit, err));
     show(); return f;
   }
   // verifier / re-verifier (slide 7): accept or reject the point AND each risk row, with comments. A rejected row needs a
@@ -462,10 +468,11 @@ export async function viewFlowAudit(a) {
       if (!keys.length) continue;
       const shown = keys.filter(want).length; if (!shown && ui.filter !== 'all') continue;
       const asg = flow.areas?.[area] || {};
-      const cnt = h('span', { class: 'c' }, areaText(keys)); areaCounters.push([cnt, keys]);
+      const cnt = h('span', {}, areaText(keys)); const bar = h('span', { class: 'minibar', 'aria-hidden': 'true' }, h('i', { style: 'width:0' })); areaCounters.push([cnt, keys, bar]);
+      bar.firstChild.style.width = Math.round(100 * keys.filter((k) => answers[k]?.a).length / keys.length) + '%';
       const det = h('details', { class: 'area', open: ui.open.has(area) || (!!ui.q && vis.length < 150) });
       const inner = h('div', { class: 'areabody' });
-      det.append(h('summary', {}, h('span', {}, AREA_NAMES[area] || area, h('span', { class: 'small muted', style: 'font-weight:400' }, asg.dept || asg.answerer ? '  ' + [asg.dept, pname[asg.answerer]].filter(Boolean).join(' – ') : '  not assigned')), cnt), inner);
+      det.append(h('summary', {}, h('span', {}, AREA_NAMES[area] || area, h('span', { class: 'small muted', style: 'font-weight:400' }, asg.dept || asg.answerer ? '  ' + [asg.dept, pname[asg.answerer]].filter(Boolean).join(' – ') : '  not assigned')), h('span', { class: 'c' }, bar, cnt)), inner);
       const fill = () => { inner.replaceChildren(); resetLic(); const ov = vis.filter((x) => x.o).map((x) => otherCard(x.o)).filter(Boolean);
         add(inner, comp.map(companyCard), vis.filter((x) => !x.o).map((x) => (x.p ? pointCard(x.p) : itemCard(x.it))), ov.length ? [otherHeader(), ov] : null);
         if (!inner.childNodes.length) inner.append(h('p', { class: 'small muted' }, 'Nothing here for this filter.')); };
@@ -509,7 +516,14 @@ export async function viewFlowAudit(a) {
     const deptSel = (v) => h('select', {}, h('option', { value: '' }, '—'), [...new Set([...T.departments, ...(v ? [v] : [])])].map((d) => h('option', { value: d, selected: d === v }, d)));
     // picking a person fills an empty department with the person's own department
     const pick = (v, dsel) => { const s = h('select', { onchange: () => { const p = doers.find((x) => x.id === s.value); if (p?.dept && !dsel.value && T.departments.includes(p.dept)) dsel.value = p.dept; } }, personOpts(doers, v)); return s; };
-    const tb = h('table', { class: 'asg' }, h('tr', {}, ['Area', '# of check points', 'Auditor', 'Auditor dept', 'Verifier', 'Verifier dept', 'Re-verifier', 'Re-verifier dept'].map((x) => h('th', {}, x))));
+    // UI revamp (13 Dec): sticky header; per area "Copy this row to all areas" (front end only: fills the other rows, Save sends them as always)
+    const tbody = h('tbody');
+    const tb = h('table', { class: 'asg' }, h('thead', {}, h('tr', {}, ['Area', '# of check points', 'Auditor', 'Auditor dept', 'Verifier', 'Verifier dept', 'Re-verifier', 'Re-verifier dept'].map((x) => h('th', { scope: 'col' }, x)))), tbody);
+    const KEYS = ['answerer', 'dept', 'verifier', 'vdept', 'reverifier', 'rdept'];
+    const copyAll = (from) => {
+      for (const ar of areas) if (ar !== from) for (const k of KEYS) { const v = sel[from][k].value; if ([...sel[ar][k].options].some((o) => o.value === v)) sel[ar][k].value = v; }
+      recheck(); err.replaceChildren(h('span', { class: 'small muted' }, `Copied the row of ${AREA_NAMES[from] || from} to all areas. Press "Save assignments" to keep it.`));
+    };
     const warn = {}; // red line under an area that cannot be verified / re-verified (same rule code as the server: assignGaps)
     const draft = () => ({ ...flow, areas: Object.fromEntries(Object.entries(sel).map(([ar, s]) => [ar, Object.fromEntries(Object.entries(s).map(([k, x]) => [k, ['answerer', 'verifier', 'reverifier'].includes(k) ? (x.value || null) : x.value]))])) });
     const recheck = () => { const g = new Map(assignGaps(draft(), lines, answers, VER).map((x) => [x.area, x]));
@@ -518,22 +532,23 @@ export async function viewFlowAudit(a) {
       const e = flow.areas?.[ar] || {}; const dept = deptSel(e.dept), vdept = deptSel(e.vdept), rdept = deptSel(e.rdept);
       sel[ar] = { dept, vdept, rdept, answerer: pick(e.answerer, dept), verifier: pick(e.verifier, vdept), reverifier: pick(e.reverifier, rdept) };
       for (const k of ['answerer', 'verifier', 'reverifier']) sel[ar][k].addEventListener('change', () => recheck());
-      tb.append(h('tr', {}, h('td', {}, AREA_NAMES[ar] || ar), h('td', {}, lines.filter((l) => l.area === ar).length),
-        ['answerer', 'dept', 'verifier', 'vdept', 'reverifier', 'rdept'].map((k) => h('td', {}, sel[ar][k]))));
-      warn[ar] = h('tr', { class: 'gapline', hidden: true }, h('td', { colspan: 8 }, '')); tb.append(warn[ar]);
+      tbody.append(h('tr', {}, h('td', { class: 'arname' }, AREA_NAMES[ar] || ar, areas.length > 1 ? h('div', {}, h('button', { type: 'button', class: 'btn sm ghost copyall', title: 'Copy the auditor, verifier, re-verifier and departments of this area to every area', onclick: () => copyAll(ar) }, 'Copy this row to all areas')) : null),
+        h('td', { class: 'num' }, lines.filter((l) => l.area === ar).length),
+        KEYS.map((k) => h('td', {}, sel[ar][k]))));
+      warn[ar] = h('tr', { class: 'gapline', hidden: true }, h('td', { colspan: 8 }, '')); tbody.append(warn[ar]);
     }
     recheck();
-    const save = h('button', { class: 'btn pri sm', onclick: async () => {
+    const save = h('button', { class: 'btn pri', onclick: async () => {
       err.textContent = '';
       const areasOut = Object.fromEntries(Object.entries(sel).map(([ar, s]) => [ar, Object.fromEntries(Object.entries(s).map(([k, x]) => [k, x.value]))]));
       if (!(await gapOk(recheck()))) return;
-      try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: areasOut, lines: flow.lines }); flow = r.flow; showGaps(r.gaps); err.replaceChildren(h('span', { class: 'ok' }, 'Saved ✓')); if (!a.lead_view && !a.hod_view) { counts(); drawBody(); } }
+      try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: areasOut, lines: flow.lines }); flow = r.flow; showGaps(r.gaps); err.replaceChildren(h('span', { class: 'saved' }, 'Saved ✓')); if (!a.lead_view && !a.hod_view) { counts(); drawBody(); } }
       catch (x) { err.textContent = x.message; }
     } }, 'Save assignments');
     return h('details', { class: 'panel', open: a.lead_view || !Object.keys(flow.areas || {}).length }, h('summary', {}, h('b', {}, 'Assign people and departments')),
       h('p', { class: 'small muted' }, 'Four-eyes rule: the auditor, the verifier and the re-verifier must be three different people. Leave Verifier / Re-verifier empty to let another person on the team of that area do it (its auditor, or the auditor of one of its points). ',
         T.departments.length ? '' : 'Add departments on the Team page.'),
-      h('div', { class: 'tbl' }, tb), h('div', { class: 'row', style: 'margin-top:8px' }, save, err));
+      h('div', { class: 'asgwrap' }, tb), h('div', { class: 'row', style: 'margin-top:12px' }, save, err));
   }
 
   // header: details (HoD can edit while open: lead auditor + site from lists); Audit Assistant, closing, re-open
@@ -550,27 +565,30 @@ export async function viewFlowAudit(a) {
     try { await call('PUT', '/api/audits/' + id, { name: fName.value, site: fSite.value, audit_date: fDate.value, ...(fLead.value ? { lead: fLead.value } : {}) }); msg.textContent = 'Saved ✓'; if (fLead.value) flow.lead = fLead.value; } catch (x) { msg.textContent = 'Not saved: ' + x.message; }
   }); }
   const roleName = { qa: 'HoD', lead: 'Lead auditor', member: 'audit team', approver: 'final approver' }[ME.role] || ME.role;
-  const header = h('div', { class: 'panel' }, h('div', { class: 'row' }, h('label', { class: 'f', style: 'flex:2' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site / plant', fSite), h('label', { class: 'f' }, 'Lead auditor', fLead), h('label', { class: 'f' }, 'Date', fDate), msg),
-    mode === 'points' && isBeta() && !a.lead_view ? h('div', { style: 'margin-top:6px' }, betaNote()) : null,
-    h('div', { class: 'small muted', style: 'margin-top:6px' }, 'Template: ', a.template_name, ' · ', mode === 'points' ? 'audit points · ' : 'regulation clauses · ', cfg.markets.map((m) => MARKETS[m].label).join(' · '),
-      ' · ', cfg.plants.length ? cfg.plants.join(', ') : 'general GMP', open() ? (a.planned ? ' · NOT STARTED' : '') : ' · CLOSED (read-only)', ' · you: ', ME.name, ' (', roleName, ')'));
+  // UI revamp (13 Dec): the details as a grid with labels above the fields; the facts of the audit as one quiet line with badges
+  for (const f of [fName, fSite, fLead, fDate]) f.style.width = '100%';
+  const header = h('div', { class: 'panel' }, h('div', { class: 'fieldgrid' }, h('label', { class: 'f wide' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site / plant', fSite), h('label', { class: 'f' }, 'Lead auditor', fLead), h('label', { class: 'f' }, 'Date', fDate)),
+    h('div', { class: 'metaline' }, open() ? (a.planned ? pill('NOT STARTED', 'warn') : pill('Started', 'info')) : pill('CLOSED (read-only)', 'muted'),
+      mode === 'points' && isBeta() && !a.lead_view ? betaNote() : null,
+      h('span', {}, 'Template: ', a.template_name, ' · ', mode === 'points' ? 'audit points · ' : 'regulation clauses · ', cfg.markets.map((m) => MARKETS[m].label).join(' · '),
+        ' · ', cfg.plants.length ? cfg.plants.join(', ') : 'general GMP', ' · you: ', ME.name, ' (', roleName, ')'), msg));
   const gapHold = h('div'); const showGaps = (g) => gapHold.replaceChildren(gapBox(g) || ''); showGaps(a.gaps);
   header.append(gapHold);
   // Start (owner 13 Dec 2026): the lead auditor starts the audit once the team is assigned; the team sees it from then on
   function startPanel() {
     const err = h('span', { class: 'err small' });
-    const go = h('button', { class: 'btn pri', onclick: async () => {
+    const go = h('button', { class: 'btn pri big', onclick: async () => {
       const none = lines.filter((l) => !assigneeOf(flow, l).answerer).length;
       const warn = [none ? `${none} point${none > 1 ? 's have' : ' has'} no auditor yet.` : '', ...assignGaps(flow, lines, answers, VER).map((x) => `${AREA_NAMES[x.area] || x.area}: ${gapText(x)}`)].filter(Boolean);
       if (!(await askConfirm((warn.length ? 'Please note:\n\n' + warn.join('\n') + '\n\n' : '') + 'Start the audit now? The audit team then sees their points. You can still change the assignment later.', { title: 'Start audit', ok: 'Start audit' }))) return;
       try { await call('POST', `/api/audits/${id}/start`, {}); location.reload(); } catch (x) { err.textContent = x.message; }
     } }, 'Start audit');
-    return h('div', { class: 'panel' }, h('h3', {}, 'Start the audit'),
+    return h('div', { class: 'panel startbox' }, h('h3', {}, 'Start the audit'),
       h('p', { class: 'small muted' }, 'When the team is assigned (above), press Start. Until then the audit team does not see this audit.'), h('div', { class: 'row' }, go, err));
   }
   // the lead auditor (owner 9 Dec, slide 4; 13 Dec: he also starts the audit): header + the assignment only, no point content
   if (a.lead_view) {
-    add($app().replaceChildren() || $app(), h('h1', {}, 'Internal audit – lead auditor'), header,
+    add($app().replaceChildren() || $app(), backLink('#/', 'My audits'), pageHead('Internal audit – lead auditor', a.name), stepper(a.planned ? 3 : open() ? 4 : 7, !open()), header,
       h('p', { class: 'notice small' }, 'As lead auditor you assign the auditor, verifier and re-verifier (and their departments) for each area, you can give single points to another person, and you start the audit. Answers, evidence and files are not shown to this role.'),
       canAssign(ME, flow) && open() ? [assignPanel(), pointAssign(), a.planned ? startPanel() : null] : h('p', { class: 'small muted' }, open() ? 'You are not the lead auditor of this audit.' : 'This audit is closed.'));
     return;
@@ -581,18 +599,20 @@ export async function viewFlowAudit(a) {
   if (a.hod_view) {
     const P = a.progress || []; const sum = (k) => P.reduce((n, x) => n + x[k], 0);
     const teamOf = (ar) => { const e = flow.areas?.[ar] || {}; return [e.answerer, e.verifier, e.reverifier].map((x) => pname[x] || '–').join(' / '); };
-    const prog = h('table', { class: 'asg' }, h('tr', {}, ['Area', 'Auditor / verifier / re-verifier', 'Points', 'Not answered', 'To verify', 'To re-verify', 'Sent back', 'Re-verified'].map((x) => h('th', {}, x))),
-      P.map((x) => h('tr', {}, h('td', {}, AREA_NAMES[x.area] || x.area), h('td', { class: 'small' }, teamOf(x.area)), [x.total, x.open, x.answered, x.verified, x.returned, x.reverified].map((n) => h('td', {}, String(n))))),
-      h('tr', {}, h('td', {}, h('b', {}, 'All areas')), h('td', {}), ['total', 'open', 'answered', 'verified', 'returned', 'reverified'].map((k) => h('td', {}, h('b', {}, String(sum(k)))))));
-    add($app().replaceChildren() || $app(),
-      h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Internal audit'), h('div', { class: 'row' },
-        mode === 'points' ? h('a', { class: 'btn sm pri', href: '#/assistant/' + id }, 'Audit Assistant') : null,
-        h('a', { class: 'btn sm', href: '#/closing/' + id }, 'Closing readiness'))),
+    const prog = h('table', { class: 'asg' }, h('thead', {}, h('tr', {}, ['Area', 'Auditor / verifier / re-verifier', 'Points', 'Not answered', 'To verify', 'To re-verify', 'Sent back', 'Re-verified'].map((x) => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, P.map((x) => h('tr', {}, h('td', { class: 'arname' }, AREA_NAMES[x.area] || x.area), h('td', { class: 'small' }, teamOf(x.area)), [x.total, x.open, x.answered, x.verified, x.returned, x.reverified].map((n) => h('td', { class: 'num' }, String(n))))),
+        h('tr', { class: 'total' }, h('td', {}, h('b', {}, 'All areas')), h('td', {}), ['total', 'open', 'answered', 'verified', 'returned', 'reverified'].map((k) => h('td', { class: 'num' }, h('b', {}, String(sum(k))))))));
+    const tot = sum('total');
+    add($app().replaceChildren() || $app(), backLink('#/', 'Templates & audits'),
+      pageHead('Internal audit', a.name,
+        mode === 'points' ? h('a', { class: 'btn pri', href: '#/assistant/' + id }, 'Audit Assistant') : null,
+        h('a', { class: 'btn', href: '#/closing/' + id }, 'Closing readiness')),
+      stepper(auditStep({ status: a.status, planned: a.planned, total: tot, answered: tot - sum('open') - sum('returned'), reverified: sum('reverified') }), !open()),
       header,
       h('p', { class: 'notice small' }, a.planned
         ? 'Not started yet: the lead auditor assigns the team and presses Start. As HoD you pick or change the lead auditor (above).'
         : 'As HoD you pick or change the lead auditor (above) and follow the progress; the lead auditor assigns the team. The audit points, answers, evidence, files, trail and exports are shown after the audit is closed.'),
-      h('div', { class: 'panel' }, h('h3', {}, 'Team and progress per area'), h('div', { class: 'tbl' }, prog)));
+      h('div', { class: 'panel' }, h('h3', {}, 'Team and progress per area'), h('div', { class: 'asgwrap' }, prog)));
     return;
   }
   const closeBox = h('div');
@@ -609,16 +629,17 @@ export async function viewFlowAudit(a) {
       .map(([v, t]) => h('option', { value: v, selected: v === ui.filter }, t)));
   const search = h('input', { type: 'search', placeholder: 'Search…', value: focus || '', oninput: () => { ui.q = search.value.trim().toLowerCase(); drawBody(); } });
   counts(); drawBody();
-  add($app().replaceChildren() || $app(),
-    h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Internal audit'), h('div', { class: 'row' },
-      full && mode === 'points' ? h('a', { class: 'btn sm pri', href: '#/assistant/' + id }, 'Audit Assistant') : null,
-      full ? h('a', { class: 'btn sm', href: '#/closing/' + id }, canClose(ME) && open() ? 'Closing & approval' : open() ? 'Closing readiness' : 'Closing summary') : null,
-      h('a', { class: 'btn sm', href: '#/trail/' + id }, full ? 'Audit trail' : 'Trail of my points'),
-      full ? [h('a', { class: 'btn sm', href: `/api/audits/${id}/export.xlsx` }, 'Export Excel'),
-        h('a', { class: 'btn sm', href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('a', { class: 'btn sm', href: '#/print/' + id }, 'Print')] : null, reopenBtn)),
-    closeBox, header,
+  const closeLabel = canClose(ME) && open() ? 'Closing & approval' : open() ? 'Closing readiness' : 'Closing summary';
+  add($app().replaceChildren() || $app(), backLink('#/', { qa: 'Templates & audits', approver: 'Audits to close', viewer: 'Closed audits' }[ME.role] || 'My work'),
+    pageHead('Internal audit', a.name,
+      full && mode === 'points' ? h('a', { class: 'btn ' + (canClose(ME) ? '' : 'pri'), href: '#/assistant/' + id }, 'Audit Assistant') : null,
+      full ? h('a', { class: 'btn ' + (canClose(ME) ? 'pri' : ''), href: '#/closing/' + id }, closeLabel) : null,
+      h('a', { class: 'btn', href: '#/trail/' + id }, full ? 'Audit trail' : 'Trail of my points'),
+      full ? moreMenu([h('a', { href: `/api/audits/${id}/export.xlsx` }, 'Export Excel'),
+        h('a', { href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('a', { href: '#/print/' + id }, 'Print')], 'Export') : null, reopenBtn),
+    stepHold, closeBox, header,
     canAssign(ME, flow) && open() ? assignPanel() : null,
-    h('div', { class: 'sticky' }, h('div', { class: 'row', style: 'justify-content:space-between' }, stat), h('div', { class: 'row', style: 'margin-top:6px' }, h('label', { class: 'small' }, 'Show: ', filt), search)),
+    h('div', { class: 'sticky' }, stat, h('div', { class: 'row', style: 'margin-top:8px' }, h('label', { class: 'small row', style: 'gap:6px' }, 'Show: ', filt), search)),
     body);
 }
 const $app = () => document.getElementById('app');
@@ -631,8 +652,7 @@ export async function viewTrail(id) {
   const tb = h('table', {}, h('tr', {}, ['When', 'Who', 'Action', 'Line', 'From → to', 'Details'].map((x) => h('th', {}, x))),
     tr.map((t) => h('tr', {}, h('td', {}, fmtDate(t.at)), h('td', {}, t.user_name), h('td', {}, t.action), h('td', {}, t.line_key ? lname(t.line_key) : ''),
       h('td', {}, trailMove(t)), h('td', {}, trailDetail(t.detail)))));
-  $app().replaceChildren(h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')), h('h1', {}, 'Audit trail: ', a.name),
-    h('p', { class: 'small muted' }, `${tr.length} entries. The trail is insert-only: entries are never changed or deleted.`), h('div', { class: 'rep tbl' }, tb));
+  $app().replaceChildren(backLink('#/audit/' + id, 'Back to audit'), pageHead('Audit trail: ' + a.name, `${tr.length} entries. The trail is insert-only: entries are never changed or deleted.`), h('div', { class: 'panel rep tbl' }, tb));
 }
 
 // ---------- closing summary + final approval (owner 9 Dec 2026, slide 8) ----------
@@ -656,8 +676,8 @@ export async function viewClosing(id) {
   const [a, c] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/closing`)]);
   const sign = (b, w) => (b ? h('div', { class: 'small muted' }, `${w}: ${b.name}, ${fmtDate(b.at)}${b.c ? ' – ' + b.c : ''}`) : null);
   if (c.hod_view) { // HoD, audit open (owner 10 Dec): readiness only; the final approver closes; the results show after closing
-    add($app().replaceChildren() || $app(), h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit')),
-      h('h1', {}, 'Closing readiness: ', a.name), gapBox(c.gaps),
+    add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
+      pageHead('Closing readiness: ' + a.name, null), stepper(auditStep({ status: a.status, planned: false, total: c.total, answered: 0, reverified: c.decided }), a.status !== 'open'), gapBox(c.gaps),
       h('p', { class: 'small' }, [siteLine(a.site), a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
       h('div', { class: 'panel' }, h('h3', {}, 'Readiness'),
         h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified). The final approver can approve and close the audit.' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). The final approver can close the audit when every point is decided.`),
@@ -674,18 +694,20 @@ export async function viewClosing(id) {
     x.ev ? h('div', { class: 'small' }, h('b', {}, 'Evidence seen: '), x.ev) : null,
     riskView({ risks: x.risks }, [['Verifier', x.ver?.rd], ['Re-verifier', x.rev?.rd]]) || h('div', { class: 'small muted' }, 'No risk rows.'),
     sign(x.ver, 'Verifier'), sign(x.rev, 'Re-verifier')));
-  const err = h('span', { class: 'err small' }); const comment = h('input', { type: 'text', class: 'note', placeholder: 'Comment (optional to approve, required to reject)', style: 'flex:1;min-width:240px' });
+  const err = h('span', { class: 'err small' }); const comment = h('input', { type: 'text', class: 'note', placeholder: 'Comment (optional to approve, required to reject)', style: 'width:100%' });
   const act = async (decision) => { err.textContent = ''; try { await call('POST', `/api/audits/${id}/close`, { decision, comment: comment.value }); viewClosing(id); } catch (x) { err.textContent = x.message; } };
-  const approve = canClose(ME) && a.status === 'open' ? h('div', { class: 'panel' }, h('h3', {}, 'Final approval'),
+  const approve = canClose(ME) && a.status === 'open' ? h('div', { class: 'panel startbox' }, h('h3', {}, 'Final approval'),
     h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified). You can approve and close the audit.' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). Approval is possible when every point is decided.`),
-    h('div', { class: 'row' }, comment, h('button', { class: 'btn pri sm', disabled: !c.ready, onclick: () => act('approve') }, 'Approve and close'), h('button', { class: 'btn sm danger', onclick: () => act('reject') }, 'Reject'), err)) : null;
-  add($app().replaceChildren() || $app(), h('div', { class: 'row noprint' }, h('a', { class: 'btn sm', href: '#/audit/' + id }, '← Back to audit'), h('button', { class: 'btn sm', onclick: () => window.print() }, 'Print')),
-    h('h1', {}, 'Closing summary: ', a.name),
+    h('label', { class: 'f' }, 'Comment', comment),
+    h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn pri', disabled: !c.ready, onclick: () => act('approve') }, 'Approve and close'), h('button', { class: 'btn danger', onclick: () => act('reject') }, 'Reject'), err)) : null;
+  add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
+    pageHead('Closing summary: ' + a.name, null, h('button', { class: 'btn noprint', onclick: () => window.print() }, 'Print')),
+    stepper(auditStep({ status: a.status, planned: false, total: c.total, answered: c.total - (c.counts['Not answered'] || 0), reverified: c.decided }), a.status !== 'open'),
     gapBox(c.gaps),
     h('p', { class: 'small' }, [siteLine(a.site), a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
     h('div', { class: 'panel' }, h('h3', {}, `Result: ${c.total} points`), chartBars(c.counts, c.total), h('div', { class: 'small muted' }, `Decided (re-verified): ${c.decided} of ${c.total}`)),
     approve,
-    h('h2', {}, `Points not compliant (${c.not_met.length})`), c.not_met.length ? items : h('p', { class: 'small muted' }, 'Every answered point is Compliant or N/A.'));
+    h('h2', {}, 'Points not compliant', h('span', { class: 'count', style: 'margin-left:8px' }, String(c.not_met.length))), c.not_met.length ? items : h('p', { class: 'small muted' }, 'Every answered point is Compliant or N/A.'));
 }
 
 // ---------- team page (platform) ----------
@@ -707,5 +729,5 @@ export async function viewTeam() {
       h('button', { class: 'btn sm', title: 'Remove', onclick: () => go('DELETE', d) }, '✕')))),
     h('div', { class: 'row', style: 'margin-top:8px' }, dn, h('button', { class: 'btn sm pri', onclick: () => { if (dn.value.trim()) go('POST', dn.value); } }, 'Add department'), msg)));
   } else if (T.departments.length) out.append(h('div', { class: 'panel' }, h('h3', {}, 'Departments'), h('p', { class: 'small' }, T.departments.join(', '))));
-  $app().replaceChildren(h('h1', {}, 'Team'), h('p', { class: 'small muted' }, 'HoD: makes checklist shells and picks their lead auditor. Lead auditor: sets the points, finalises (creates the audit), assigns people and departments and starts the audit (sees no point content). Audit team: answers, verifies and re-verifies what is assigned. Final approver: approves and closes audits.'), out);
+  $app().replaceChildren(pageHead('Team', 'HoD: makes checklist shells and picks their lead auditor. Lead auditor: sets the points, finalises (creates the audit), assigns people and departments and starts the audit (sees no point content). Audit team: answers, verifies and re-verifies what is assigned. Final approver: approves and closes audits.'), out);
 }

@@ -51,8 +51,8 @@ nav a.on { background: var(--brand-soft); color: var(--rust); font-weight: 600; 
 nav a.me { display: inline-flex; align-items: center; gap: 6px; }
 nav a.me::before { content: attr(data-i); display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--rust); color: #fff; font-size: 11px; font-weight: 700; }
 nav .who { color: var(--muted); font-size: 13px; }
-main { max-width: 1120px; margin: 0 auto; padding: 20px 20px 32px; min-height: 70vh; }
-.foot { max-width: 1120px; margin: 24px auto; padding: 14px 20px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
+main { max-width: 1200px; margin: 0 auto; padding: 20px 20px 32px; min-height: 70vh; }
+.foot { max-width: 1200px; margin: 24px auto; padding: 14px 20px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
 
 /* ---------- type ---------- */
 .muted { color: var(--muted); } .small { font-size: 13.5px; } .pad { padding: 16px; }
@@ -73,7 +73,7 @@ h3 { font-size: 16px; margin: 4px 0 8px; color: var(--fg); }
 .back:hover { color: var(--rust); }
 
 /* ---------- buttons ---------- */
-.btn { border: 1px solid var(--line-strong); background: #fff; color: var(--fg); padding: 8px 14px; border-radius: 10px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; line-height: 1.25; font-weight: 500; transition: background .12s, border-color .12s; }
+.btn { border: 1px solid var(--line-strong); background: #fff; color: var(--fg); padding: 8px 14px; border-radius: 10px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; line-height: 1.25; font-weight: 500; white-space: nowrap; transition: background .12s, border-color .12s; }
 .btn:hover { border-color: var(--brand); color: var(--rust); background: var(--brand-softer); }
 .btn.pri { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; box-shadow: 0 1px 2px rgba(122, 46, 14, .2); }
 .btn.pri:hover { background: var(--rust); border-color: var(--rust); color: #fff; }
@@ -362,9 +362,10 @@ table.asg { border-collapse: separate; border-spacing: 0; font-size: 13.5px; wid
 table.asg td, table.asg th { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
 table.asg thead th, table.asg tr.hd th { position: sticky; top: 0; z-index: 2; background: #f8f1ec; font-weight: 600; color: var(--brand-grey); font-size: 12.5px; white-space: nowrap; border-bottom: 1px solid var(--line-strong); }
 table.asg tbody tr:hover td { background: #fffaf6; }
-table.asg select { max-width: 180px; min-height: 34px; padding: 5px 8px; font-size: 13.5px; }
+table.asg select { width: 100%; min-width: 110px; max-width: 160px; min-height: 34px; padding: 5px 8px; font-size: 13.5px; }
 table.asg td.num { text-align: center; font-variant-numeric: tabular-nums; }
-table.asg td.arname { font-weight: 600; min-width: 150px; }
+table.asg td.arname { font-weight: 600; min-width: 150px; max-width: 220px; }
+table.asg thead th { white-space: normal; }
 table.asg .copyall { font-size: 12px; margin-top: 4px; padding: 2px 8px; }
 table.asg tr.total td { background: #fcf7f3; }
 .grp { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }

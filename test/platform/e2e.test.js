@@ -94,8 +94,10 @@ test('browser: each role signs in through core and sees its pages; HoD sees no p
     await pg.goto(base + '/#/'); await pg.waitForSelector('text=Assign and start');
     await pg.goto(base + '/#/audit/' + aid2); await pg.waitForSelector('text=Start the audit');
     await pg.screenshot({ path: path.join(shots, 'clear-lead-start.png') });
-    pg.once('dialog', (d) => d.accept());
-    await pg.locator('button', { hasText: 'Start audit' }).click();
+    // UI revamp (13 Dec): the confirmation is an in-page dialog with the same text; its button starts the audit
+    await pg.locator('main button', { hasText: 'Start audit' }).click();
+    await pg.waitForSelector('.dlg >> text=Start the audit now?');
+    await pg.locator('.dlg button', { hasText: 'Start audit' }).click();
     await pg.waitForFunction(() => !document.body.innerText.includes('Start the audit'), null, { timeout: 20000 });
     assert.ok((await C.lead('GET', '/api/audits/' + aid2)).j.flow.started, 'started from the screen');
     await ctx.close();
