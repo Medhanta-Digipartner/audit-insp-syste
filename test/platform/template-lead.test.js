@@ -57,15 +57,16 @@ test('template shell by the HoD, points + finalise by its lead, audit only from 
   // audit from the final template: its points, site and lead come with it
   const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'A1', flow: true })).j.id;
   const a = (await H('GET', '/api/audits/' + aid)).j; assert.equal(a.site, 'Pune plant'); assert.equal(a.flow.lead, U.lead); assert.equal(a.flow.names[U.lead], 'User lead', 'name as at saving'); assert.equal(a.config.removed[rid], 'not made here');
-  // single points are assigned by the lead; the HoD's line input is ignored
+  // single points are assigned by the lead; the HoD cannot assign at all (owner 13 Dec)
   const k = auditLines(DATA, a.config).find((l) => l.area === 'QS').key;
   assert.equal((await L('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } }, lines: { [k]: { answerer: U.m3 } } })).status, 200);
-  await H('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } }, lines: {} });
+  assert.equal((await H('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } }, lines: {} })).status, 403);
   assert.equal((await L('GET', '/api/audits/' + aid)).j.flow.lines[k].answerer, U.m3, 'HoD cannot change single-point assignments');
   assert.deepEqual((await L('GET', '/api/audits/' + aid)).j.answers, {}, 'the lead still sees no answers');
   // existing templates (before this change) count as final
   const old = Number((await db`insert into templates (name, config, data_version, updated_by) values ('Old', ${db.json({ markets: ['india'], plants: [] })}, 'v', 'x') returning id`)[0].id);
-  assert.equal((await H('POST', '/api/audits', { template_id: old, flow: true })).status, 200);
+  assert.equal((await H('POST', '/api/audits', { template_id: old, flow: true })).status, 400, 'no lead on the template: the HoD must pick one');
+  assert.equal((await H('POST', '/api/audits', { template_id: old, flow: true, lead: U.lead2 })).status, 200);
   // a template without a lead is final at once (all points; nobody edits points)
   const t3 = (await H('POST', '/api/templates', { name: 'No lead', config: cfg })).j.id;
   assert.equal((await H('GET', '/api/templates/' + t3)).j.status, 'final'); assert.equal((await H('GET', '/api/templates/' + t3)).j.points_removed, 0);

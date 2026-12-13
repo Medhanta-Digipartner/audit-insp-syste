@@ -1,7 +1,8 @@
 // Internal audit flow (owner 29 Nov 2026): audit page for audits with a "flow" object, the audit trail page and the Team page.
 // Platform (round 1, 10 Dec 2026): people are core employees (ids = uuid text); the Team page shows them read-only with
 // the role from their Medhanta rights; the HoD keeps the department list here.
-// QA assigns areas (department, answerer, verifier, re-verifier) and single lines; the assigned person answers (5 statuses,
+// The audit's lead auditor assigns areas (department, answerer, verifier, re-verifier) and single lines, then starts the
+// audit (owner 13 Dec 2026: the HoD only picks the lead auditor); the assigned person answers (5 statuses,
 // condition, evidence, observation, grade + risk assessment when not met); a second person verifies; a third re-verifies;
 // either can send it back with a reason. The server enforces every rule (select.js flowCan); the page only shows what the
 // same rule allows. All data text goes in via textContent (h()).
@@ -474,7 +475,7 @@ export async function viewFlowAudit(a) {
     if (!body.childNodes.length) body.append(h('p', { class: 'muted pad' }, ui.filter === 'mine' ? own ? 'Nothing waiting for you in this audit. Choose "All my points" to see your points.' : 'Nothing waiting for you in this audit. Choose "All points" to see everything.' : 'Nothing for this filter.'));
   }
 
-  // assign panel (lead auditor of this audit, or HoD): per area the auditor, verifier, re-verifier and their departments
+  // assign panel (only the lead auditor of this audit, owner 13 Dec): per area the auditor, verifier, re-verifier and their departments
   // owner 9 Dec: the lead auditor sees the audit's points (text only, no answers) and can give a single point to another person
   function pointAssign() {
     const box = h('details', { class: 'panel' }, h('summary', {}, h('b', {}, 'Assign single points (optional)')),
@@ -539,8 +540,10 @@ export async function viewFlowAudit(a) {
   const fName = h('input', { type: 'text', value: a.name });
   const siteOpts = [...new Set([...(T.sites || []), ...(a.site ? [a.site] : [])])];
   const fSite = siteOpts.length ? siteSelect(siteOpts, a.site, '—') : h('input', { type: 'text', value: a.site || '', placeholder: 'Site / plant' });
-  const leads = people.filter((p) => (p.role === 'lead' || p.role === 'qa') && pickable(p, flow.lead));
-  const fLead = h('select', {}, h('option', { value: '' }, flow.lead ? '—' : a.auditor ? a.auditor + ' (typed)' : '—'), leads.map((p) => h('option', { value: p.id, selected: p.id === flow.lead }, p.name + (p.role === 'lead' ? '' : ' (HoD)'))));
+  // owner 13 Dec: the lead of an audit is a lead auditor (Lead auditor right); an older audit led by someone else keeps the
+  // name shown until the HoD picks a lead auditor
+  const leads = people.filter((p) => (p.role === 'lead' && pickable(p, flow.lead)) || p.id === flow.lead);
+  const fLead = h('select', {}, h('option', { value: '' }, flow.lead ? '—' : a.auditor ? a.auditor + ' (typed)' : '—'), leads.map((p) => h('option', { value: p.id, selected: p.id === flow.lead }, p.name + (p.role === 'lead' ? '' : ' (not a lead auditor: choose one)'))));
   const fDate = h('input', { type: 'date', value: a.audit_date || '' });
   for (const f of [fName, fSite, fLead, fDate]) { f.disabled = !editable; f.addEventListener('change', async () => {
     try { await call('PUT', '/api/audits/' + id, { name: fName.value, site: fSite.value, audit_date: fDate.value, ...(fLead.value ? { lead: fLead.value } : {}) }); msg.textContent = 'Saved ✓'; if (fLead.value) flow.lead = fLead.value; } catch (x) { msg.textContent = 'Not saved: ' + x.message; }
@@ -549,31 +552,46 @@ export async function viewFlowAudit(a) {
   const header = h('div', { class: 'panel' }, h('div', { class: 'row' }, h('label', { class: 'f', style: 'flex:2' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site / plant', fSite), h('label', { class: 'f' }, 'Lead auditor', fLead), h('label', { class: 'f' }, 'Date', fDate), msg),
     mode === 'points' && isBeta() && !a.lead_view ? h('div', { style: 'margin-top:6px' }, betaNote()) : null,
     h('div', { class: 'small muted', style: 'margin-top:6px' }, 'Template: ', a.template_name, ' · ', mode === 'points' ? 'audit points · ' : 'regulation clauses · ', cfg.markets.map((m) => MARKETS[m].label).join(' · '),
-      ' · ', cfg.plants.length ? cfg.plants.join(', ') : 'general GMP', open() ? '' : ' · CLOSED (read-only)', ' · you: ', ME.name, ' (', roleName, ')'));
+      ' · ', cfg.plants.length ? cfg.plants.join(', ') : 'general GMP', open() ? (a.planned ? ' · NOT STARTED' : '') : ' · CLOSED (read-only)', ' · you: ', ME.name, ' (', roleName, ')'));
   const gapHold = h('div'); const showGaps = (g) => gapHold.replaceChildren(gapBox(g) || ''); showGaps(a.gaps);
   header.append(gapHold);
-  // the lead auditor (owner 9 Dec, slide 4): header + the assignment only, no point content
+  // Start (owner 13 Dec 2026): the lead auditor starts the audit once the team is assigned; the team sees it from then on
+  function startPanel() {
+    const err = h('span', { class: 'err small' });
+    const go = h('button', { class: 'btn pri', onclick: async () => {
+      const none = lines.filter((l) => !assigneeOf(flow, l).answerer).length;
+      const warn = [none ? `${none} point${none > 1 ? 's have' : ' has'} no auditor yet.` : '', ...assignGaps(flow, lines, answers, VER).map((x) => `${AREA_NAMES[x.area] || x.area}: ${gapText(x)}`)].filter(Boolean);
+      if (!confirm((warn.length ? 'Please note:\n\n' + warn.join('\n') + '\n\n' : '') + 'Start the audit now? The audit team then sees their points. You can still change the assignment later.')) return;
+      try { await call('POST', `/api/audits/${id}/start`, {}); location.reload(); } catch (x) { err.textContent = x.message; }
+    } }, 'Start audit');
+    return h('div', { class: 'panel' }, h('h3', {}, 'Start the audit'),
+      h('p', { class: 'small muted' }, 'When the team is assigned (above), press Start. Until then the audit team does not see this audit.'), h('div', { class: 'row' }, go, err));
+  }
+  // the lead auditor (owner 9 Dec, slide 4; 13 Dec: he also starts the audit): header + the assignment only, no point content
   if (a.lead_view) {
     add($app().replaceChildren() || $app(), h('h1', {}, 'Internal audit – lead auditor'), header,
-      h('p', { class: 'notice small' }, 'As lead auditor you assign the auditor, verifier and re-verifier (and their departments) for each area, and you can give single points to another person. Answers, evidence and files are not shown to this role.'),
-      canAssign(ME, flow) && open() ? [assignPanel(), pointAssign()] : h('p', { class: 'small muted' }, open() ? 'You are not the lead auditor of this audit.' : 'This audit is closed.'));
+      h('p', { class: 'notice small' }, 'As lead auditor you assign the auditor, verifier and re-verifier (and their departments) for each area, you can give single points to another person, and you start the audit. Answers, evidence and files are not shown to this role.'),
+      canAssign(ME, flow) && open() ? [assignPanel(), pointAssign(), a.planned ? startPanel() : null] : h('p', { class: 'small muted' }, open() ? 'You are not the lead auditor of this audit.' : 'This audit is closed.'));
     return;
   }
-  // the HoD while the audit is open (owner 10 Dec): header, area assignment and progress per area only; no point list,
-  // answers, exports, print or trail (the server sends none). The Audit Assistant stays (its own results).
+  // the HoD while the audit is open (owner 10 Dec; 13 Dec: he picks or changes the lead auditor, the lead assigns): header,
+  // the team per area (read only) and progress per area only; no point list, answers, exports, print or trail (the server
+  // sends none). The Audit Assistant stays (its own results).
   if (a.hod_view) {
     const P = a.progress || []; const sum = (k) => P.reduce((n, x) => n + x[k], 0);
-    const prog = h('table', { class: 'asg' }, h('tr', {}, ['Area', 'Points', 'Not answered', 'To verify', 'To re-verify', 'Sent back', 'Re-verified'].map((x) => h('th', {}, x))),
-      P.map((x) => h('tr', {}, h('td', {}, AREA_NAMES[x.area] || x.area), [x.total, x.open, x.answered, x.verified, x.returned, x.reverified].map((n) => h('td', {}, String(n))))),
-      h('tr', {}, h('td', {}, h('b', {}, 'All areas')), ['total', 'open', 'answered', 'verified', 'returned', 'reverified'].map((k) => h('td', {}, h('b', {}, String(sum(k)))))));
+    const teamOf = (ar) => { const e = flow.areas?.[ar] || {}; return [e.answerer, e.verifier, e.reverifier].map((x) => pname[x] || '–').join(' / '); };
+    const prog = h('table', { class: 'asg' }, h('tr', {}, ['Area', 'Auditor / verifier / re-verifier', 'Points', 'Not answered', 'To verify', 'To re-verify', 'Sent back', 'Re-verified'].map((x) => h('th', {}, x))),
+      P.map((x) => h('tr', {}, h('td', {}, AREA_NAMES[x.area] || x.area), h('td', { class: 'small' }, teamOf(x.area)), [x.total, x.open, x.answered, x.verified, x.returned, x.reverified].map((n) => h('td', {}, String(n))))),
+      h('tr', {}, h('td', {}, h('b', {}, 'All areas')), h('td', {}), ['total', 'open', 'answered', 'verified', 'returned', 'reverified'].map((k) => h('td', {}, h('b', {}, String(sum(k)))))));
     add($app().replaceChildren() || $app(),
       h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Internal audit'), h('div', { class: 'row' },
         mode === 'points' ? h('a', { class: 'btn sm pri', href: '#/assistant/' + id }, 'Audit Assistant') : null,
         h('a', { class: 'btn sm', href: '#/closing/' + id }, 'Closing readiness'))),
       header,
-      h('p', { class: 'notice small' }, 'As HoD you assign the areas and follow the progress. The audit points, answers, evidence, files, trail and exports are shown after the audit is closed.'),
-      canAssign(ME, flow) ? assignPanel() : null,
-      h('div', { class: 'panel' }, h('h3', {}, 'Progress per area'), h('div', { class: 'tbl' }, prog)));
+      h('p', { class: 'notice small' }, a.planned
+        ? 'Not started yet: the lead auditor assigns the team and presses Start. As HoD you pick or change the lead auditor (above).'
+        : 'As HoD you pick or change the lead auditor (above) and follow the progress; the lead auditor assigns the team. The audit points, answers, evidence, files, trail and exports are shown after the audit is closed.'),
+      h('div', { class: 'panel' }, h('h3', {}, 'Team and progress per area'), h('div', { class: 'tbl' }, prog)));
     return;
   }
   const closeBox = h('div');
@@ -688,5 +706,5 @@ export async function viewTeam() {
       h('button', { class: 'btn sm', title: 'Remove', onclick: () => go('DELETE', d) }, '✕')))),
     h('div', { class: 'row', style: 'margin-top:8px' }, dn, h('button', { class: 'btn sm pri', onclick: () => { if (dn.value.trim()) go('POST', dn.value); } }, 'Add department'), msg)));
   } else if (T.departments.length) out.append(h('div', { class: 'panel' }, h('h3', {}, 'Departments'), h('p', { class: 'small' }, T.departments.join(', '))));
-  $app().replaceChildren(h('h1', {}, 'Team'), h('p', { class: 'small muted' }, 'HoD: makes checklists, starts audits and picks the lead auditor. Lead auditor: assigns people and departments (sees no point content). Audit team: answers, verifies and re-verifies what is assigned. Final approver: approves and closes audits.'), out);
+  $app().replaceChildren(h('h1', {}, 'Team'), h('p', { class: 'small muted' }, 'HoD: makes checklists, creates audits and picks their lead auditor. Lead auditor: assigns people and departments and starts the audit (sees no point content). Audit team: answers, verifies and re-verifies what is assigned. Final approver: approves and closes audits.'), out);
 }

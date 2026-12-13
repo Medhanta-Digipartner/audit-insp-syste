@@ -115,11 +115,12 @@ export function lineStats(lines, answers) {
 export const FLOW_ANSWERS = { set: ['Compliant', 'Conditionally compliant', 'Partially compliant', 'Not compliant', 'N/A'], pos: 'Compliant', neg: 'Not compliant', note: 'Observation', flow: true };
 export const NOT_MET = new Set(['Partially compliant', 'Conditionally compliant', 'Not compliant']);
 export const STATES = { '': 'Not answered', answered: 'Answered – to verify', returned: 'Sent back to the auditor', verified: 'Verified – to re-verify', reverified: 'Re-verified' };
-// Roles (owner 9 Dec 2026, slide 2). 'qa' = HoD / senior management (existing QA users keep it): templates, starts audits,
-// picks the lead auditor, final approval. 'lead' = Lead auditor: assigns people + departments per area of HIS audits and
-// sees NO point content. 'member' = audit team member: auditor / verifier / re-verifier (per audit, by assignment).
+// Roles (owner 9 Dec 2026, slide 2; owner 13 Dec: the HoD only picks the lead auditor). 'qa' = HoD / senior management
+// (existing QA users keep it): template shells, creates audits and picks (or changes) their lead auditor, re-opens audits.
+// 'lead' = Lead auditor: assigns people + departments per area / point of HIS audits, starts them, and sees NO point
+// content. 'member' = audit team member: auditor / verifier / re-verifier (per audit, by assignment).
 // 'approver' = final approver (HoD designee): closing summary, approves / rejects the closure.
-export const ROLES = { qa: 'HoD / senior management (templates, starts audits, re-opens audits)', lead: 'Lead auditor (assigns people; sees no point content)',
+export const ROLES = { qa: 'HoD / senior management (templates, creates audits and picks the lead auditor, re-opens audits)', lead: 'Lead auditor (assigns the team and starts his audits; sees no point content)',
   member: 'Audit team member (auditor, verifier, re-verifier)', approver: 'Final approver (approves and closes audits)',
   viewer: 'Viewer (closed audits: closing summary, report, exports; read only)' };
 // Platform (round 1, 10 Dec 2026): rights come ONLY from core's permissions claim. Each role is a permission code (the
@@ -132,7 +133,7 @@ export const roleOf = (codes) => ROLE_ORDER.find((r) => ROLE_CODES[r].some((c) =
 export const canSeeContent = (user) => user?.role !== 'lead';
 // Pages per role (owner 9 Dec, live click-through): ONE rule for the menu, the browser router and the server.
 // Audit pages (audit, trail, print, closing, Audit Assistant) are open to all roles; their content rules are on the server.
-// templates = template list / builder (HoD: shell + start audits; lead: the templates handed to him, their points + finalise); item = a library clause page (goes with Definitions).
+// templates = template list / builder (HoD: shell + create audits; lead: the templates handed to him, their points + finalise); item = a library clause page (goes with Definitions).
 // soplib (owner 9 Dec): no page; the old SOP finder route and the SOP library API (HoD). Everyone who may answer a point has
 // its "Pull corresponding SOPs" button (rule on the server: flowCan answer).
 export const ROLE_PAGES = {
@@ -143,7 +144,11 @@ export const ROLE_PAGES = {
   viewer: ['home', 'account'],
 };
 export const canUse = (user, page) => (ROLE_PAGES[user?.role] || ROLE_PAGES.member).includes(page);
-export const canAssign = (user, flow) => user?.role === 'qa' || (user?.role === 'lead' && !!flow && flow.lead === user.id);
+// owner 13 Dec 2026: ONLY the lead auditor of the audit assigns its team and starts it (not the HoD, not another lead)
+export const canAssign = (user, flow) => user?.role === 'lead' && !!flow && !!flow.lead && flow.lead === user.id;
+// a new internal audit is "not started" (flow.planned) until its lead auditor presses Start; audits made before 13 Dec have
+// no flag and count as started
+export const isStarted = (flow) => !!flow && !flow.planned;
 export const canClose = (user) => user?.role === 'approver'; // owner flow (lead 10 Dec): only the final approver approves and closes
 // Verifier / re-verifier decision on each risk row of a line: [{ok: true|false, c: comment}] (one per risk, in order).
 // A rejected row needs a comment; accepting the point needs every row accepted (a rejected row sends the point back).

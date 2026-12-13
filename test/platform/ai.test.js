@@ -35,6 +35,7 @@ const aid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'AI au
 const lines = auditLines(DATA, (await C.hod('GET', '/api/audits/' + aid)).j.config);
 const qs = lines.filter((l) => l.area === 'QS' && l.kind === 'point' && l.point.clauses.length); const k = qs[0].key, k2 = qs[1].key;
 assert.equal((await C.ld('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2, reverifier: U.m3 } } })).status, 200);
+assert.equal((await C.ld('POST', `/api/audits/${aid}/start`, {})).status, 200);
 const obs = 'Five loose pre-printed labels were found in the product fridge.';
 const risk = (Cx, b) => Cx('POST', `/api/audits/${aid}/risk`, { key: k, a: 'Not compliant', note: obs, ...b });
 const sop = (Cx, b) => Cx('POST', `/api/audits/${aid}/sop`, { key: k, observation: obs, ...b });

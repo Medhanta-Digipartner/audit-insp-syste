@@ -146,21 +146,23 @@ async function viewHome() {
           t.config.plants.length ? t.config.plants.join(', ') : 'general GMP only'),
         h('div', { class: 'small muted' }, `${pts ? (isBeta() ? 'audit points (Beta) · ' : 'audit points · ') : ''}${n.length} ${pts ? 'points' : 'items'} · ${cp} lines to answer · ${t.points_removed} removed · ${t.company_points} company items · saved ${fmtDate(t.updated)}`)),
       h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/template/' + t.id }, 'Open'),
-        qa() && fin && h('button', { class: 'btn sm pri', onclick: (e) => startAudit(t, e.target.closest('.li')) }, 'Start audit'),
+        qa() && fin && h('button', { class: 'btn sm pri', onclick: (e) => createAudit(t, e.target.closest('.li')) }, 'Create audit'),
         qa() ? h('button', { class: 'btn sm', onclick: () => copyTemplate(t) }, 'Copy') : null,
         qa() && h('button', { class: 'btn sm danger', onclick: async () => { if (confirm(`Delete template "${t.name}"? Audits made from it stay.`)) { await call('DELETE', '/api/templates/' + t.id); route(); } } }, 'Delete'))));
   }
   const al = h('div', { class: 'list' });
-  if (!audits.length) al.append(h('p', { class: 'muted' }, 'No audits yet. Start one from a template.'));
+  if (!audits.length) al.append(h('p', { class: 'muted' }, 'No audits yet. Create one from a template.'));
   for (const a of audits) {
     const done = a.done; const w = (x) => a.total && x ? (100 * x / a.total) + '%' : '0';
     const mine = a.mine && a.mine.answer + a.mine.verify + a.mine.reverify ? h('div', { class: 'small mywork' }, 'Your work: ',
       [[a.mine.answer, 'to answer'], [a.mine.verify, 'to verify'], [a.mine.reverify, 'to re-verify']].filter(([n]) => n).map(([n, x]) => `${n} ${x}`).join(' · ')) : null;
     al.append(h('div', { class: 'li' },
-      h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', h('span', { class: 'badge' }, a.status), a.flow ? [' ', h('span', { class: 'badge co' }, 'Internal audit')] : null),
+      h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', h('span', { class: 'badge' }, a.status), a.flow ? [' ', h('span', { class: 'badge co' }, 'Internal audit')] : null,
+          a.planned && a.status === 'open' ? [' ', h('span', { class: 'badge info' }, 'Not started')] : null),
         h('div', { class: 'small muted' }, [a.site, a.auditor, a.audit_date].filter(Boolean).join(' · '), a.site || a.auditor || a.audit_date ? ' · ' : '', 'template: ', a.template_name),
         h('div', { class: 'row small' }, h('div', { class: 'bar' }, h('i', { class: 'y', style: 'width:' + w(a.yes) }), h('i', { class: 'n', style: 'width:' + w(a.no) }), h('i', { class: 'na', style: 'width:' + w(a.na) })),
-          a.hod_view ? `${done}/${a.total} answered · ${a.fs.reverified} re-verified (results after closing)` : a.flow ? `${done}/${a.total} answered · ${a.fs.reverified} re-verified · not met: ${a.no + a.partial + a.cond}` : `${done}/${a.total} answered · ${a.mode === 'points' ? 'Not compliant' : 'No'}: ${a.no}`), mine),
+          a.hod_view && a.planned ? `Not started: ${a.auditor ? a.auditor + ' (lead auditor)' : 'the lead auditor'} assigns the team and starts it · ${a.areas_assigned} of ${a.areas_total} areas assigned`
+          : a.hod_view ? `${done}/${a.total} answered · ${a.fs.reverified} re-verified (results after closing)` : a.flow ? `${done}/${a.total} answered · ${a.fs.reverified} re-verified · not met: ${a.no + a.partial + a.cond}` : `${done}/${a.total} answered · ${a.mode === 'points' ? 'Not compliant' : 'No'}: ${a.no}`), mine),
       h('div', { class: 'row' }, h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, ME.role === 'lead' ? 'Assign' : 'Open'),
         ME.role !== 'lead' && !a.hod_view && [h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.xlsx` }, 'Excel'),
           h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.pdf` }, 'PDF'),
@@ -194,21 +196,21 @@ async function viewMyWork() {
   const doneText = (s = {}) => ['Done: nothing waiting for you', s.answered && `${s.answered} waiting for verify`, s.verified && `${s.verified} waiting for re-verify`, s.returned && `${s.returned} sent back`, s.reverified && `${s.reverified} re-verified`].filter(Boolean).join(' · ');
   for (const a of rows) {
     const info = role === 'viewer' ? `Closed · ${a.total} points · not met: ${a.no + a.partial + a.cond}`
-      : role === 'lead' ? `${a.areas_assigned} of ${a.areas_total} areas assigned`
+      : role === 'lead' ? (a.planned ? `Not started · ${a.areas_assigned} of ${a.areas_total} areas assigned: assign the team, then press Start` : `Started · ${a.areas_assigned} of ${a.areas_total} areas assigned`)
       : role === 'approver' ? `${a.fs.reverified} of ${a.total} points decided (re-verified)`
       : a.mine.answer + a.mine.verify + a.mine.reverify === 0 ? doneText(a.own_states)
       : [...(a.own_total != null ? [`${a.own_done} of ${a.own_total} of your points answered`] : []), ...[[a.mine.answer, 'to answer (auditor)'], [a.mine.verify, 'to verify'], [a.mine.reverify, 'to re-verify']].filter(([n]) => n).map(([n, x]) => `${n} ${x}`)].join(' · ');
     const btn = role === 'viewer' ? [h('a', { class: 'btn sm pri', href: '#/closing/' + a.id }, 'Closing summary'), h('a', { class: 'btn sm', href: '#/print/' + a.id }, 'Report'),
         h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.xlsx` }, 'Excel'), h('a', { class: 'btn sm', href: `/api/audits/${a.id}/export.pdf` }, 'PDF')]
-      : role === 'lead' ? h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Assign people')
+      : role === 'lead' ? h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, a.planned ? 'Assign and start' : 'Assign people')
       : role === 'approver' ? h('a', { class: 'btn sm pri', href: '#/closing/' + a.id }, a.ready ? 'Review and close' : 'Closing summary')
       : h('a', { class: 'btn sm pri', href: '#/audit/' + a.id }, 'Open my points');
-    list.append(h('div', { class: 'li' }, h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', a.ready ? h('span', { class: 'badge co' }, 'Ready for closing') : null),
+    list.append(h('div', { class: 'li' }, h('div', {}, h('div', { class: 'ctitle' }, a.name, ' ', a.ready ? h('span', { class: 'badge co' }, 'Ready for closing') : null, a.planned ? h('span', { class: 'badge info' }, 'Not started') : null),
       h('div', { class: 'small muted' }, [a.site, a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date].filter(Boolean).join(' · ')), h('div', { class: 'small mywork' }, info)), h('div', { class: 'row' }, btn)));
   }
   if (!rows.length) list.append(h('p', { class: 'muted' }, role === 'viewer' ? 'No closed audit yet.' : role === 'lead' ? 'No open audit has you as lead auditor.' : role === 'approver' ? 'No open internal audit.' : 'Nothing is waiting for you right now.'));
   const title = { lead: 'My audits (lead auditor)', approver: 'Audits to close', viewer: 'Closed audits' }[role] || 'My work';
-  const hint = { viewer: 'Read only: the closing summary, the report and the exports of closed audits.', lead: 'Set the points of the templates handed to you and finalise them; then assign the auditor, verifier and re-verifier (and departments) by area or by single point.', approver: 'Review the closing summary and approve or reject the closure when every point is decided.' }[role]
+  const hint = { viewer: 'Read only: the closing summary, the report and the exports of closed audits.', lead: 'Set the points of the templates handed to you and finalise them. For each audit the HoD gives you: assign the auditor, verifier and re-verifier (and departments) by area or by single point, then press Start.', approver: 'Review the closing summary and approve or reject the closure when every point is decided.' }[role]
     || 'Points assigned to you to answer, and points waiting for your verification or re-verification.';
   $app.replaceChildren(h('h1', {}, title), h('p', { class: 'small muted' }, hint), tlist, h('div', { class: 'panel' }, list));
 }
@@ -241,8 +243,9 @@ export async function withdraw(a) {
   if (!reason?.trim()) return;
   try { await call('DELETE', '/api/audits/' + a.id, { reason: reason.trim() }); location.hash = '#/'; route(); } catch (e) { alert(e.message); }
 }
-// Start audit: QA chooses "Internal audit" (assign, answer, verify, re-verify; owner 29 Nov) or the one-person audit.
-async function startAudit(t, row) {
+// Create audit: QA chooses "Internal audit" (assign, answer, verify, re-verify; owner 29 Nov) or the one-person audit. Owner
+// 13 Dec: for an internal audit the HoD only picks the lead auditor; the lead assigns the team and presses Start.
+async function createAudit(t, row) {
   row.querySelector('.startbox')?.remove();
   const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
   const today = serverNow().toISOString().slice(0, 10); // the server's clock (a simulated plant runs on fictional dates)
@@ -252,18 +255,18 @@ async function startAudit(t, row) {
   const leads = T.people.filter((p) => p.role === 'lead');
   const lead = h('select', {}, h('option', { value: '' }, leads.length ? 'Choose the lead auditor…' : 'No lead auditor yet (Team page)'), leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
   const site = siteSelect([...(T.sites || []), ...(t.site ? [t.site] : [])], t.site, 'Choose the site / plant…');
-  const flowBits = h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', site), h('label', { class: 'f' }, 'Lead auditor', lead));
+  const flowBits = h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', site), h('label', { class: 'f' }, 'Lead auditor (required)', lead));
   flow.addEventListener('change', () => { flowBits.style.display = flow.checked ? '' : 'none'; });
   const err = h('span', { class: 'err small' });
   const box = h('div', { class: 'startbox panel', style: 'flex-basis:100%' }, h('label', { class: 'f' }, 'Audit name', name),
-    h('label', { class: 'small', style: 'display:block;margin:8px 0' }, flow, ' Internal audit: the lead auditor assigns people; each answer is verified and re-verified by two other people; the HoD or final approver closes it',
-      qa() ? null : h('span', { class: 'muted' }, ' (only the HoD can start one)')),
+    h('label', { class: 'small', style: 'display:block;margin:8px 0' }, flow, ' Internal audit: you pick the lead auditor; he assigns the team and starts the audit; each answer is verified and re-verified by two other people; the final approver closes it',
+      qa() ? null : h('span', { class: 'muted' }, ' (only the HoD can create one)')),
     qa() ? flowBits : null,
     h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: async () => {
       try { const r = await call('POST', '/api/audits', { template_id: t.id, name: name.value, flow: flow.checked, audit_date: today,
         ...(flow.checked ? { site: site.value, ...(lead.value ? { lead: lead.value } : {}) } : {}) }); location.hash = '#/audit/' + r.id; }
       catch (e) { err.textContent = e.message; }
-    } }, 'Start'), h('button', { class: 'btn', onclick: () => box.remove() }, 'Cancel'), err));
+    } }, 'Create'), h('button', { class: 'btn', onclick: () => box.remove() }, 'Cancel'), err));
   row.append(box); name.focus();
 }
 async function copyTemplate(t) {
@@ -537,7 +540,7 @@ async function viewTemplate(id) {
   const finalise = h('button', { class: 'btn pri', onclick: async () => {
     if (dirty && !confirm('Save your point changes and finalise?')) return;
     try { if (dirty) await call('PUT', `/api/templates/${id}/points`, { removed: cfg.removed, company_items: cfg.company_items });
-      if (!confirm('Finalise the template? The HoD can then start audits from it. Changing it later needs a reason.')) return;
+      if (!confirm('Finalise the template? The HoD can then create audits from it. Changing it later needs a reason.')) return;
       await call('POST', `/api/templates/${id}/finalise`, {}); dirty = false; viewTemplate(id); } catch (e) { msg.textContent = e.message; msg.className = 'small err'; } } }, 'Finalise template');
   const reopen = h('button', { class: 'btn', onclick: async () => {
     const reason = prompt('Why re-open this finalised template? (required, kept in the log)'); if (reason == null) return;
@@ -960,7 +963,7 @@ function viewItem(id) {
 
 // ---------- account ----------
 function viewAccount() {
-  const RIGHTS = { 'audit.template.setup': 'HoD: template shells, start audits, assign areas, re-open audits', 'audit.template.finalise': 'Lead auditor: set the points of templates handed to you, finalise them, assign your audits',
+  const RIGHTS = { 'audit.template.setup': 'HoD: template shells, create audits and pick their lead auditor, re-open audits', 'audit.template.finalise': 'Lead auditor: set the points of templates handed to you, finalise them; assign the team of your audits and start them',
     'audit.audit.perform': 'Audit team: answer the points assigned to you (auditor)', 'audit.audit.verify': 'Audit team: verify and re-verify points', 'audit.audit.close': 'Final approver: approve or reject the closure of audits' };
   $app.replaceChildren(h('h1', {}, 'Account'), h('div', { class: 'panel' }, h('p', {}, ME.name, ' · ', ME.login, ' · ', ME.company),
     h('p', {}, h('b', {}, 'Role: '), ROLES[ME.role] || ME.role),

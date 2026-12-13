@@ -3,8 +3,9 @@
 // permission code (select.js ROLE_CODES, roleOf). People are core employees (identity employee_v1 + permission_grant_v1,
 // read through report views only, write-time check, names kept as at saving: PL-07, PL-08); rooms / equipment / products
 // from master_data. Round 1 of the move from the CLEAR website (web/, owner 10 Dec 2026): the roles flow (HoD template
-// shell -> lead auditor sets the points and finalises -> lead assigns auditor / verifier / re-verifier + departments ->
-// answer -> verify -> re-verify -> only the final approver closes), need-to-know access (role x route), attachments,
+// shell -> lead auditor sets the points and finalises -> HoD creates the audit and picks its lead auditor (owner 13 Dec:
+// nothing more) -> that lead assigns auditor / verifier / re-verifier + departments and starts it -> answer -> verify ->
+// re-verify -> only the final approver closes), need-to-know access (role x route), attachments,
 // closing summary, Audit Assistant report pages. AI features (round 2, src/ai.js) and the Audit Assistant (round 3,
 // src/auto.js) are each off unless switched on.
 // Regulation text is LOCKED: data/items.json is served read-only; templates/audits store ids, reasons, answers only.
@@ -15,7 +16,7 @@ import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { MARKETS, AREA_NAMES, ANSWERS, GRADES, modeOf, auditLines, lineStats, answersFor, otherKey,
   FLOW_ANSWERS, NOT_MET, STATES, ROLES, stateOf, assigneeOf, flowCan, flowStats, cleanRisks, riskText, trailDetail,
-  canSeeContent, canAssign, canClose, cleanRiskDecisions, rdText, canUse, ROLE_PAGES, assignGaps, roleOf, ROLE_ORDER, ROLE_CODES, riskReview, RISK_LEVELS } from '../public/select.js';
+  canSeeContent, canAssign, isStarted, canClose, cleanRiskDecisions, rdText, canUse, ROLE_PAGES, assignGaps, roleOf, ROLE_ORDER, ROLE_CODES, riskReview, RISK_LEVELS } from '../public/select.js';
 import { asPermissions, newVerifier, challengeOf } from './signon.js';
 import { ConnectionOff, KINDS, isUuid } from './core-links.js';
 import { pdfInWorker } from './pdf-worker.js';
@@ -215,7 +216,8 @@ export function createApp(deps) {
   // ---------- people (core employees holding this product's codes) ----------
   // Live list for pickers and the Team page; the write-time check (PL-08) reads the same views for the ids being saved.
   const holders = async (opts) => { if (!links) throw new ConnectionOff('identity'); return links.holders(opts); };
-  // need: 'lead' (template / audit lead auditor), 'lead-or-qa' (audit lead), 'perform' (auditor), 'verify' (verifier slots)
+  // need: 'lead' (template lead auditor), 'audit-lead' (an audit's lead auditor: Lead auditor right only, owner 13 Dec),
+  // 'perform' (auditor), 'verify' (verifier slots)
   async function personCheck(ids, need) {
     const want = [...new Set(ids.filter(Boolean))]; if (!want.length) return new Map();
     for (const id of want) if (!isUuid(id)) throw new HttpErr(400, 'Unknown person.');
@@ -225,7 +227,7 @@ export function createApp(deps) {
       if (!p || !p.active) throw new HttpErr(400, `${p ? p.name + "'s login is inactive" : 'Unknown person'}: choose someone else.`);
       const role = roleOf(p.codes);
       if (need === 'lead' && role !== 'lead') throw new HttpErr(400, 'Choose a lead auditor (Lead auditor right) to hand the template to.');
-      if (need === 'lead-or-qa' && !['lead', 'qa'].includes(role)) throw new HttpErr(400, 'Choose a lead auditor from the list (people with the Lead auditor right).');
+      if (need === 'audit-lead' && role !== 'lead') throw new HttpErr(400, 'Choose a lead auditor from the list (people with the Lead auditor right).');
       if (need === 'perform' || need === 'verify') {
         if (role === 'lead') throw new HttpErr(400, `${p.name} is a lead auditor: a lead auditor does not answer or verify points.`);
         if (role !== 'member') throw new HttpErr(400, `${p.name} is not in the audit team: only audit team members can be auditor, verifier or re-verifier.`);
@@ -367,14 +369,15 @@ export function createApp(deps) {
 
   // ---------- internal audit flow (owner 29 Nov / 9 Dec / 10 Dec 2026) ----------
   const who = (u) => ({ id: u.id, name: u.name, at: now() });
-  // which audits a person sees: HoD all; lead auditor his own; approver every internal audit; audit team the internal audits
-  // where he is an auditor / verifier / re-verifier (area or single point) or did work before (read-only)
+  // which audits a person sees: HoD all; lead auditor his own; approver every internal audit; audit team the STARTED internal
+  // audits where he is an auditor / verifier / re-verifier (area or single point) or did work before (read-only)
   function mineAudit(u, flow, answers, status) {
     if (u.role === 'qa') return true;
     if (!flow) return false;
     if (u.role === 'viewer') return status === 'closed'; // read only, closed internal audits only (lead 10 Dec)
     if (u.role === 'lead') return flow.lead === u.id;
     if (u.role === 'approver') return true;
+    if (!isStarted(flow)) return false; // owner 13 Dec: the team gets the audit when its lead auditor starts it
     return Object.values(flow.areas || {}).some((e) => [e.answerer, e.verifier, e.reverifier].includes(u.id)) || Object.values(flow.lines || {}).some((e) => e.answerer === u.id)
       || Object.values(answers || {}).some((v) => [v?.ans, v?.ver, v?.rev, v?.back].some((x) => x && x.id === u.id));
   }
@@ -431,10 +434,11 @@ export function createApp(deps) {
     return flow;
   }
   const FLOW_NAMES = (flow) => Object.entries(flow?.names || {}).map(([id, name]) => ({ id, name }));
-  // people for an audit page: names as at saving; for whoever assigns (HoD, the audit's lead) also the live candidates
+  // people for an audit page: names as at saving; for whoever assigns (the audit's lead) and the HoD (he picks the lead
+  // auditor) also the live candidates
   async function peopleFor(u, flow) {
     const out = new Map(FLOW_NAMES(flow).map((x) => [x.id, { ...x, role: x.id === flow?.lead ? 'lead' : '', codes: [], dept: '', active: false }]));
-    if (!canAssign(u, flow)) return { people: [...out.values()].map((x) => ({ ...x, active: true })) };
+    if (!canAssign(u, flow) && u.role !== 'qa') return { people: [...out.values()].map((x) => ({ ...x, active: true })) };
     try {
       for (const x of await holders()) out.set(x.id, { id: x.id, name: out.get(x.id)?.name || x.name, role: roleOf(x.codes), codes: x.codes, dept: '', active: true });
       return { people: [...out.values()] };
@@ -624,7 +628,7 @@ export function createApp(deps) {
       if (sub === '/export.xlsx') return exportXlsx(a, cfg, answers, u, { flow, trail: await trailRows(a.id), names: pname });
       if (sub === '/export.pdf') return pdfReply(await pdfOf(a, { config: cfg, answers, header: a.header || {}, flow, people: pname, trail: await trailRows(a.id) }, u), a);
       if (sub === '') {
-        const base = { ...a, departments: await depts(), sites: [a.site || u.company].filter(Boolean) };
+        const base = { ...a, departments: await depts(), sites: [a.site || u.company].filter(Boolean), planned: !isStarted(flow) };
         if (!canSeeContent(u)) return { ...base, answers: {}, flow, files: [], lead_view: true, ...(await peopleFor(u, flow)), gaps: await gapsOf(flow) };
         if (hodOpen) return { ...base, answers: {}, flow: { areas: flow.areas || {}, lines: {}, names: flow.names || {}, ...(flow.lead ? { lead: flow.lead } : {}) }, files: [], hod_view: true,
           ...(await peopleFor(u, flow)), gaps: await gapsOf(flow), progress: areaProgress(auditLines(DATA, cfg), answers) };
@@ -697,10 +701,11 @@ export function createApp(deps) {
       throw new HttpErr(405, 'Method not allowed');
     }
     if (sub === '' && m === 'PUT') { // header fields only; answers go through /line, status through /close and /reopen
+      // the HoD: name, date and the lead auditor (owner 13 Dec: picking / changing the lead is all he does on the team)
       qaOnly(u, 'Only the HoD can change the audit details.'); if (!open) throw new HttpErr(409, 'This audit is not open.');
       const before = { name: a.name, auditor: a.auditor, audit_date: a.audit_date };
       let lead = null;
-      if (b.lead !== undefined && b.lead !== '' && b.lead !== null && b.lead !== flow.lead) { const p = (await personCheck([b.lead], 'lead-or-qa')).get(b.lead); lead = { id: p.id, name: p.name }; }
+      if (b.lead !== undefined && b.lead !== '' && b.lead !== null && b.lead !== flow.lead) { const p = (await personCheck([b.lead], 'audit-lead')).get(b.lead); lead = { id: p.id, name: p.name }; }
       const after = { name: str(b.name, 200) || a.name, auditor: lead ? lead.name : a.auditor, audit_date: b.audit_date !== undefined ? str(b.audit_date, 20) : a.audit_date };
       const changed = Object.keys(after).filter((k) => (after[k] || '') !== (before[k] || ''));
       if (!changed.length && !lead) return { ok: true, updated: iso(a.updated) };
@@ -748,10 +753,10 @@ export function createApp(deps) {
       return AUTO.start(db, a, u, b);
     }
     if (sub === '/assign') {
-      if (!canAssign(u, flow)) throw new HttpErr(403, u.role === 'lead' ? 'Only the lead auditor of this audit can assign it.' : 'Only the lead auditor or the HoD can assign.');
+      // owner 13 Dec 2026: only the lead auditor of this audit assigns (areas and single points), before and after the start
+      if (!canAssign(u, flow)) throw new HttpErr(403, 'Only the lead auditor of this audit can assign its team.');
       if (!open) throw new HttpErr(409, 'This audit is not open.');
-      // owner 9 Dec: single points are assigned by the lead auditor (he sees the points); the HoD assigns by area only
-      const nf = { ...flow, ...(await cleanAssign({ areas: b.areas, lines: u.role === 'lead' ? b.lines : flow.lines }, cfg, await depts(), flow)) };
+      const nf = { ...flow, ...(await cleanAssign({ areas: b.areas, lines: b.lines }, cfg, await depts(), flow)) };
       const diff = {}; const nm = nf.names || {};
       const desc = (e) => [e.answerer && 'auditor ' + nm[e.answerer] + (e.dept ? ` (${e.dept})` : ''), !e.answerer && e.dept, e.verifier && 'verifier ' + nm[e.verifier], e.vdept && 'verifier dept ' + e.vdept,
         e.reverifier && 're-verifier ' + nm[e.reverifier], e.rdept && 're-verifier dept ' + e.rdept].filter(Boolean).join(', ');
@@ -761,7 +766,19 @@ export function createApp(deps) {
       await save({ flow: nf }); if (Object.keys(diff).length) await trail(db, u, a.id, '', 'assigned', '', '', diff);
       const g0 = await gapsOf(flow), g1 = await gapsOf(nf); const an = (k) => g1.filter((x) => x[k]).map((x) => AREA_NAMES[x.area] || x.area);
       if (g1.length && JSON.stringify(g1) !== JSON.stringify(g0)) await trail(db, u, a.id, '', 'assigned with gaps', '', '', { 'areas lacking re-verifier': an('reverify').join(', '), 'areas lacking verifier': an('verify').join(', ') });
-      return { ok: true, flow: hodOpen ? { ...nf, lines: {} } : nf, gaps: g1 };
+      return { ok: true, flow: nf, gaps: g1 };
+    }
+    if (sub === '/start') { // owner 13 Dec 2026: the lead auditor of this audit starts it once he has assigned the team
+      if (!canAssign(u, flow)) throw new HttpErr(403, 'Only the lead auditor of this audit can start it.');
+      if (!open) throw new HttpErr(409, 'This audit is not open.');
+      if (isStarted(flow)) throw new HttpErr(409, 'This audit has already started.');
+      const lines = auditLines(DATA, cfg); const none = lines.filter((l) => !assigneeOf(flow, l).answerer).length;
+      if (none === lines.length) throw new HttpErr(400, 'Assign the team first: no point has an auditor yet.');
+      const { planned, ...rest } = flow; const nf = { ...rest, started: who(u) };
+      await save({ flow: nf }); const g = await gapsOf(nf);
+      await trail(db, u, a.id, '', 'audit started', 'not started', 'open', { 'started by': u.name, ...(none ? { 'points without an auditor': none } : {}),
+        ...(g.length ? { 'areas with gaps': g.map((x) => AREA_NAMES[x.area] || x.area).join(', ') } : {}) });
+      return { ok: true, flow: nf, gaps: g };
     }
     if (sub === '/line') {
       const l = lineOf(b.key);
@@ -902,7 +919,7 @@ export function createApp(deps) {
         const { config: cfg, answers: ans, flow, ...r } = row(r0); r.id = Number(r.id); r.site = siteOf(r.site);
         const st = stats(cfg, ans);
         if (!flow) return { ...r, ...st, mode: modeOf(cfg), flow: false };
-        const open = r.status === 'open';
+        const open = r.status === 'open'; r.planned = !isStarted(flow);
         if (u.role === 'member' || u.role === 'lead') {
           const areas = [...new Set(auditLines(DATA, cfg).map((l) => l.area))];
           const own = u.role === 'member' ? ownKeys(u, flow, ans, cfg, open) : null;
@@ -920,30 +937,33 @@ export function createApp(deps) {
     }
     if (p === '/api/audits' && m === 'POST') {
       const b = await readBody(req);
-      qaOnly(u, 'Only the HoD can start an audit.');
+      qaOnly(u, 'Only the HoD can create an audit.');
       const [t] = await sql`select * from templates where id = ${Number(b.template_id) || 0}`;
       if (!t) throw new HttpErr(404, 'Template not found');
-      if (t.status !== 'final') throw new HttpErr(409, 'This template is with the lead auditor: an audit can start once the lead auditor finalises it.');
+      if (t.status !== 'final') throw new HttpErr(409, 'This template is with the lead auditor: an audit can be made once the lead auditor finalises it.');
+      // owner 13 Dec 2026: the HoD creates the internal audit and picks its lead auditor; it stays "not started" (planned)
+      // until that lead assigns the team and presses Start
       let lead = null;
-      if (b.flow && b.lead) { const pp = (await personCheck([b.lead], 'lead-or-qa')).get(b.lead); lead = { id: pp.id, name: pp.name }; }
+      if (b.flow && b.lead) { const pp = (await personCheck([b.lead], 'audit-lead')).get(b.lead); lead = { id: pp.id, name: pp.name }; }
       else if (b.flow && t.lead_id) { // the template's lead comes with it while he is still an active lead auditor
         const pp = (await holders({ ids: [t.lead_id], activeOnly: false }))[0];
         if (pp && pp.active && roleOf(pp.codes) === 'lead') lead = { id: t.lead_id, name: t.lead_name || pp.name };
       }
+      if (b.flow && !lead) throw new HttpErr(400, 'Choose the lead auditor of this audit (people with the Lead auditor right).');
       const header = b.flow ? { auditors: [], auditees: [], rooms: [] } : await cleanHeader(b.header || {}, {});
-      const flow = b.flow ? { areas: {}, lines: {}, names: lead ? { [lead.id]: lead.name } : {}, ...(lead ? { lead: lead.id } : {}) } : null;
+      const flow = b.flow ? { areas: {}, lines: {}, names: { [lead.id]: lead.name }, lead: lead.id, planned: true } : null;
       const id = await sql.begin(async (tx) => {
         const [r] = await tx`insert into audits (template_id, template_name, name, site, auditor, audit_date, header, config, data_version, updated_by, flow)
           values (${t.id}, ${t.name}, ${str(b.name, 200) || t.name + ' audit'}, ${u.company}, ${lead ? lead.name : names(header.auditors)}, ${str(b.audit_date, 20)},
             ${sql.json(header)}, ${sql.json(t.config)}, ${DATA.version}, ${u.login}, ${flow ? sql.json(flow) : null}) returning id`;
         const aid = Number(r.id);
-        if (flow) await trail(tx, u, aid, '', 'audit created', '', 'open', { template: t.name, ...(lead ? { 'lead auditor': lead.name } : {}) });
+        if (flow) await trail(tx, u, aid, '', 'audit created', '', 'not started', { template: t.name, 'lead auditor': lead.name });
         else await trail(tx, u, aid, '', 'audit.create', '', 'open', { template: t.name });
         return aid;
       });
       return send(res, 200, { id });
     }
-    mm = p.match(/^\/api\/audits\/(\d+)(\/export\.(?:xlsx|pdf)|\/(?:assign|line|close|reopen|trail|risk|auto|closing|runs|files|sop)(?:\/\d+)?|\/runs\/\d+\/export\.xlsx)?$/);
+    mm = p.match(/^\/api\/audits\/(\d+)(\/export\.(?:xlsx|pdf)|\/(?:assign|start|line|close|reopen|trail|risk|auto|closing|runs|files|sop)(?:\/\d+)?|\/runs\/\d+\/export\.xlsx)?$/);
     if (mm) {
       const id = +mm[1]; const sub0 = mm[2] || '';
       const [, sub, subId, tail] = /^(\/[a-z.]+|)(?:\/(\d+)(\/export\.xlsx)?)?$/.exec(sub0) || ['', sub0, null, null];

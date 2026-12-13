@@ -29,19 +29,21 @@ test('internal audit flow end to end', async () => {
   const tid = await readyTemplate(Q, LD, U.ld, { name: 'T', config: cfg }, { company_items: [{ area: 'QS', title: 'Own', ref: 'SOP-QA-9', text: 'QA head signs every PQR.' }] });
   assert.equal((await M1('POST', '/api/audits', { template_id: tid, flow: true })).status, 403, 'member cannot start an internal audit');
   const aid = (await Q('POST', '/api/audits', { template_id: tid, name: 'Flow 1', flow: true })).j.id;
-  const a0 = (await Q('GET', '/api/audits/' + aid)).j; assert.deepEqual(a0.flow, { areas: {}, lines: {}, names: { [U.ld]: 'User ld' }, lead: U.ld }, 'the template lead comes with it');
+  const a0 = (await Q('GET', '/api/audits/' + aid)).j; assert.deepEqual(a0.flow, { areas: {}, lines: {}, names: { [U.ld]: 'User ld' }, lead: U.ld }, 'the template lead comes with it'); assert.equal(a0.planned, true, 'not started');
   const lines = auditLines(DATA, a0.config); const qs = lines.filter((l) => l.area === 'QS');
   const k1 = qs.find((l) => l.kind === 'unit').key, k2 = qs.filter((l) => l.kind === 'unit')[1].key, kc = qs.find((l) => l.kind === 'company').key;
   const line = (C, b) => C('POST', `/api/audits/${aid}/line`, b);
 
   // assign: four-eyes in the assignment too (departments come from the HoD's list; other test files share the database)
   assert.equal((await Q('POST', '/api/team/departments', { name: 'QA' })).status, 200);
-  let r = await Q('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m1 } } }); assert.equal(r.status, 400);
-  assert.equal((await M1('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1 } } })).status, 404, 'only QA assigns (not on the audit yet: 404)');
-  assert.equal((await Q('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.x } } })).status, 400, 'a core employee without audit rights');
-  r = await Q('POST', `/api/audits/${aid}/assign`, { areas: { QS: { dept: 'QA', answerer: U.m1, verifier: U.m2, reverifier: U.m3 } } }); assert.equal(r.status, 200);
+  let r = await LD('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m1 } } }); assert.equal(r.status, 400);
+  assert.equal((await M1('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1 } } })).status, 404, 'only the lead assigns (not on the audit yet: 404)');
+  assert.equal((await Q('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1 } } })).status, 403, 'owner 13 Dec: not the HoD');
+  assert.equal((await LD('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.x } } })).status, 400, 'a core employee without audit rights');
+  r = await LD('POST', `/api/audits/${aid}/assign`, { areas: { QS: { dept: 'QA', answerer: U.m1, verifier: U.m2, reverifier: U.m3 } } }); assert.equal(r.status, 200);
   r = await LD('POST', `/api/audits/${aid}/assign`, { areas: { QS: { dept: 'QA', answerer: U.m1, verifier: U.m2, reverifier: U.m3 } }, lines: { [k2]: { answerer: U.m4 } } }); assert.equal(r.status, 200, 'single points: the lead (members only, ACL 9 Dec)');
   assert.equal((await LD('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } }, lines: { [k2]: { answerer: U.m2 } } })).status, 400, 'line answerer = area verifier');
+  assert.equal((await LD('POST', `/api/audits/${aid}/start`, {})).status, 200);
 
   // answer: only the assigned person; conditionally needs a condition; risks need a level
   assert.equal((await line(M2, { key: k1, action: 'answer', a: 'Compliant' })).status, 403);
@@ -88,7 +90,7 @@ test('internal audit flow end to end', async () => {
   // trail: every step, insert-only
   const tr = (await AP('GET', `/api/audits/${aid}/trail`)).j; // the full trail: HoD + final approver (ACL 9 Dec); members get their points' rows
   const acts = tr.map((t) => t.action);
-  for (const w of ['audit created', 'assigned', 'answered', 'verified', 'sent back', 're-verified', 'details changed']) assert.ok(acts.includes(w), w);
+  for (const w of ['audit created', 'assigned', 'audit started', 'answered', 'verified', 'sent back', 're-verified', 'details changed']) assert.ok(acts.includes(w), w);
   assert.ok(tr.find((t) => t.action === 'sent back').detail.reason === 'Attach the training record');
   assert.equal(await sqlstate(db`update audit_trail set action = 'x' where object_id = ${aid}`), '42501', 'insert-only');
   assert.equal(await sqlstate(db`delete from audit_trail where object_id = ${aid}`), '42501', 'insert-only');
@@ -143,9 +145,11 @@ test('team (platform): people and rights from core; the HoD keeps the department
 test('AI parts are not switched on: risk suggestions answer "unavailable" with the same access rule', async () => {
   const Q = await login('qa'), M1 = await login('m1'), M2 = await login('m2');
   const tid = (await Q('POST', '/api/templates', { name: 'R', config: { markets: ['india'], plants: [] } })).j.id;
-  const aid = (await Q('POST', '/api/audits', { template_id: tid, name: 'Risk 1', flow: true })).j.id;
+  const LD = await login('ld');
+  const aid = (await Q('POST', '/api/audits', { template_id: tid, name: 'Risk 1', flow: true, lead: U.ld })).j.id;
   const k = auditLines(DATA, (await Q('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
-  await Q('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } });
+  await LD('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } });
+  await LD('POST', `/api/audits/${aid}/start`, {});
   const ask = (C) => C('POST', `/api/audits/${aid}/risk`, { key: k, a: 'Not compliant', note: 'Five loose pre-printed labels were found in the product fridge.' });
   assert.equal((await ask(M1)).j.status, 'unavailable'); assert.equal((await M1('GET', '/api/me')).j.risk, false);
   assert.equal((await ask(M2)).status, 403, 'only whoever may answer the line');

@@ -51,6 +51,7 @@ test('2. Team page: a person with codes of two roles gets a note; one role per p
 test('3. withdrawn = like closed: the HoD sees the content; the list and the page agree', async () => {
   const aid = await newAudit('Withdrawn'); const k = auditLines(DATA, (await C.hod('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
   await C.ld('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2, reverifier: U.m3 } } });
+  await C.ld('POST', `/api/audits/${aid}/start`, {});
   assert.equal((await C.m1('POST', `/api/audits/${aid}/line`, { key: k, action: 'answer', a: 'Compliant', note: 'WD-SECRET' })).status, 200);
   const row = async () => (await C.hod('GET', '/api/audits')).j.find((x) => x.id === aid);
   assert.equal((await row()).hod_view, true, 'open: the HoD sees progress only');
@@ -110,6 +111,7 @@ test('5b. one site: an empty stored site shows the one site everywhere; the site
 test('(a) an auditor whose points are all answered keeps his audit listed, with the state of his points', async () => {
   const aid = await newAudit('Done list'); const k = auditLines(DATA, (await C.hod('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
   await C.ld('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2, reverifier: U.m3 } }, lines: { [k]: { answerer: U.po } } });
+  await C.ld('POST', `/api/audits/${aid}/start`, {});
   let row = (await C.po('GET', '/api/audits')).j.find((x) => x.id === aid);
   assert.deepEqual([row.mine.answer, row.own_total, row.own_states.open], [1, 1, 1]);
   assert.equal((await C.po('POST', `/api/audits/${aid}/line`, { key: k, action: 'answer', a: 'Compliant' })).status, 200);

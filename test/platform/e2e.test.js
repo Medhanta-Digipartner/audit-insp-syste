@@ -45,6 +45,10 @@ test('browser: each role signs in through core and sees its pages; HoD sees no p
   const aid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'Internal E2E', flow: true, lead: U.lead })).j.id;
   const cfg = (await C.ap('GET', '/api/audits/' + aid)).j.config; const k = auditLines(DATA, cfg).find((l) => l.area === 'QS').key;
   assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, dept: 'Production', verifier: U.m2 } } })).status, 200);
+  assert.equal((await C.lead('POST', `/api/audits/${aid}/start`, {})).status, 200);
+  // owner 13 Dec: a second audit the lead starts on the screen (HoD created it and picked the lead)
+  const aid2 = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'Planned E2E', flow: true, lead: U.lead })).j.id;
+  assert.equal((await C.lead('POST', `/api/audits/${aid2}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } })).status, 200);
   assert.equal((await C.m1('POST', `/api/audits/${aid}/line`, { key: k, action: 'answer', a: 'Compliant', note: 'E2E-SECRET-NOTE' })).status, 200);
 
   const br = await chromium.launch({ executablePath: process.env.PW_CHROME || undefined });
@@ -80,11 +84,20 @@ test('browser: each role signs in through core and sees its pages; HoD sees no p
     await pg.goto(base + '/#/team'); await pg.waitForSelector('text=Rights in Medhanta'); await pg.waitForSelector('text=Mira Auditor');
     await pg.screenshot({ path: path.join(shots, 'clear-hod-team.png') });
     await ctx.close();
-    // lead auditor: assignment only
+    // lead auditor: assignment only; he starts the planned audit (owner 13 Dec)
     ({ pg, ctx } = await as('lead'));
     await pg.goto(base + '/#/audit/' + aid); await pg.waitForSelector('text=Internal audit – lead auditor');
     assert.ok(!(await pg.content()).includes('E2E-SECRET-NOTE'));
-    await pg.screenshot({ path: path.join(shots, 'clear-lead-audit.png') }); await ctx.close();
+    assert.equal(await pg.locator('button', { hasText: 'Start audit' }).count(), 0, 'already started: no Start button');
+    await pg.screenshot({ path: path.join(shots, 'clear-lead-audit.png') });
+    await pg.goto(base + '/#/'); await pg.waitForSelector('text=Assign and start');
+    await pg.goto(base + '/#/audit/' + aid2); await pg.waitForSelector('text=Start the audit');
+    await pg.screenshot({ path: path.join(shots, 'clear-lead-start.png') });
+    pg.once('dialog', (d) => d.accept());
+    await pg.locator('button', { hasText: 'Start audit' }).click();
+    await pg.waitForFunction(() => !document.body.innerText.includes('Start the audit'), null, { timeout: 20000 });
+    assert.ok((await C.lead('GET', '/api/audits/' + aid2)).j.flow.started, 'started from the screen');
+    await ctx.close();
     // audit team: his work, the point card
     ({ pg, ctx } = await as('m2'));
     await pg.waitForSelector('text=Open my points'); await pg.click('text=Open my points');

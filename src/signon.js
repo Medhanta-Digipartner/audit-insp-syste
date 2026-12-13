@@ -4,8 +4,8 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 
 export const PERMISSIONS = {
-  'audit.template.setup': 'HoD: make template shells, start audits, assign areas, re-open audits',
-  'audit.template.finalise': 'Lead auditor: set the points of templates handed to him, finalise them, assign his audits',
+  'audit.template.setup': 'HoD: make template shells, create audits and pick their lead auditor, re-open audits',
+  'audit.template.finalise': 'Lead auditor: set the points of templates handed to him, finalise them; assign the team of his audits and start them',
   'audit.audit.perform': 'Audit team: answer the audit points assigned to him (auditor)',
   'audit.audit.verify': 'Audit team: verify and re-verify audit points (verifier, re-verifier)',
   'audit.audit.close': 'Final approver: approve or reject the closure of audits',

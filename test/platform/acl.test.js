@@ -28,6 +28,7 @@ test('ACL matrix: role x audit route (need to know)', async () => {
   for (const who of ['ap', 'hod']) assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { [A1]: { answerer: U[who] } } })).status, 400, who + ' as auditor');
   assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { [A1]: { answerer: U.m1, verifier: U.ap } } })).status, 400, 'approver as verifier');
   assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { [A1]: { answerer: U.m1, verifier: U.m2 }, [A2]: { answerer: U.m3, verifier: U.m3x, reverifier: U.m3y } } })).status, 200);
+  assert.equal((await C.lead('POST', `/api/audits/${aid}/start`, {})).status, 200, 'owner 13 Dec: the lead starts the audit');
   const k1 = lines.find((l) => l.area === A1).key, k3 = lines.find((l) => l.area === A2).key;
   assert.equal((await C.m1('POST', `/api/audits/${aid}/line`, { key: k1, action: 'answer', a: 'Compliant', note: 'M1 SECRET-1' })).status, 200);
   assert.equal((await C.m3('POST', `/api/audits/${aid}/line`, { key: k3, action: 'answer', a: 'Compliant', note: 'M3 SECRET-3' })).status, 200);
@@ -72,9 +73,9 @@ test('ACL matrix: role x audit route (need to know)', async () => {
   for (const [sub, body] of [['/line', { key: k1, action: 'verify' }], ['/risk', { key: k1, a: 'Not compliant', note: 'x'.repeat(30) }], ['/sop', { key: k1, observation: 'x'.repeat(30) }]])
     assert.equal((await H('POST', `/api/audits/${aid}${sub}`, body)).status, 403, 'HoD POST ' + sub);
   assert.equal((await H('POST', `/api/audits/${aid}/files?key=${encodeURIComponent(k1)}&name=e.txt`, null, Buffer.from('x'))).status, 403, 'HoD upload');
-  // single-point assigning = lead only: the HoD's lines are ignored, and the HoD gets no lines back
+  // owner 13 Dec: assigning (areas and single points) = the audit's lead auditor only; the HoD gets 403 and nothing changes
   const ah = await H('POST', `/api/audits/${aid}/assign`, { areas: { [A1]: { answerer: U.m1, verifier: U.m2 }, [A2]: { answerer: U.m3, verifier: U.m3x, reverifier: U.m3y } }, lines: { [k1]: { answerer: U.m3 } } });
-  assert.equal(ah.status, 200); assert.deepEqual(ah.j.flow.lines, {}); assert.equal((await db`select flow from audits where id = ${aid}`)[0].flow.lines?.[k1], undefined);
+  assert.equal(ah.status, 403); assert.equal((await db`select flow from audits where id = ${aid}`)[0].flow.lines?.[k1], undefined);
   // after closing, the HoD gets everything as before (closing summary, chart counts, exports, trail, files)
   await db`update audits set status = 'closed' where id = ${aid}`;
   const bad2 = []; for (const [sub, m] of Object.entries(R)) { const r = await H(m, `/api/audits/${aid}${sub}`); if (r.status !== 200) bad2.push(`hod closed ${sub}: ${r.status}`); }
@@ -88,7 +89,7 @@ test('ACL matrix: role x audit route (need to know)', async () => {
   const bad3 = []; for (const [sub, m] of Object.entries(R)) { const r = await C.vw(m, `/api/audits/${aid}${sub}`); if (r.status !== VW[sub]) bad3.push(`viewer closed ${sub}: ${r.status} (want ${VW[sub]})`); }
   assert.deepEqual(bad3, []);
   const gv = (await C.vw('GET', '/api/audits/' + aid)).j; assert.ok(gv.viewer); assert.deepEqual(gv.files, []);
-  for (const [sub, body] of [['/line', { key: k1, action: 'verify' }], ['/reopen', { reason: 'x' }], ['/close', {}], ['/assign', {}], ['/risk', { key: k1 }], ['/sop', { key: k1 }], ['/auto', {}]])
+  for (const [sub, body] of [['/line', { key: k1, action: 'verify' }], ['/reopen', { reason: 'x' }], ['/close', {}], ['/assign', {}], ['/start', {}], ['/risk', { key: k1 }], ['/sop', { key: k1 }], ['/auto', {}]])
     assert.equal((await C.vw('POST', `/api/audits/${aid}${sub}`, body)).status, 403, 'viewer POST ' + sub);
   assert.equal((await C.vw('DELETE', '/api/audits/' + aid, { reason: 'x' })).status, 403);
   assert.deepEqual((await C.vw('GET', '/api/audits')).j.map((x) => x.id), [aid], 'closed audits only');
@@ -137,6 +138,7 @@ test('ACL: own points only, and past work stays visible read-only', async () => 
   const areas = [...new Set(lines.map((l) => l.area))]; const [A1] = areas;
   const fillAll = (a1) => Object.fromEntries(areas.map((ar) => [ar, ar === A1 ? a1 : { answerer: U.mx, verifier: U.m3, reverifier: U.m3y }]));
   assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: fillAll({ answerer: U.m1, verifier: U.m2, reverifier: U.m3x }) })).status, 200);
+  assert.equal((await C.lead('POST', `/api/audits/${aid}/start`, {})).status, 200);
   const inA1 = lines.filter((l) => l.area === A1).map((l) => l.key); const k1 = inA1[0];
   // own points only: m1 gets exactly the A1 points, the counts are his
   const g0 = (await C.m1('GET', '/api/audits/' + aid)).j;
@@ -177,6 +179,7 @@ test('ACL: empty slots belong to the area team', async () => {
   // QS: m1 answers, m2 verifies. PR: m3 answers, NO verifier / re-verifier; m3x answers one single PR point
   assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { [QS]: { answerer: U.m1, verifier: U.m2 }, [PR]: { answerer: U.m3 } },
     lines: { [inPR[1]]: { answerer: U.m3x } } })).status, 200);
+  assert.equal((await C.lead('POST', `/api/audits/${aid}/start`, {})).status, 200);
   const kp = inPR[0];
   assert.equal((await C.m3('POST', `/api/audits/${aid}/line`, { key: kp, action: 'answer', a: 'Compliant', note: 'PR ANSWER' })).status, 200);
   // the QS team cannot verify or see the answered PR point
@@ -212,7 +215,7 @@ test('gaps: assign response, trail entry, header and closing', async () => {
   const [QS, PR] = [...new Set(lines.map((l) => l.area))]; const nQ = lines.filter((l) => l.area === QS).length, nP = lines.filter((l) => l.area === PR).length;
   assert.deepEqual((await H('GET', '/api/audits/' + aid)).j.gaps, [], 'nothing assigned: no warning');
   const r = await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { [QS]: { answerer: U.m1, verifier: U.m2 }, [PR]: { answerer: U.m3 } } });
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 200); assert.equal((await C.lead('POST', `/api/audits/${aid}/start`, {})).status, 200);
   const want = [{ area: QS, verify: 0, reverify: nQ }, { area: PR, verify: nP, reverify: 0 }];
   const sort = (g) => [...g].sort((x, y) => x.area.localeCompare(y.area));
   assert.deepEqual(sort(r.j.gaps), sort(want));

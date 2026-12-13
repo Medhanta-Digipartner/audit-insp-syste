@@ -57,6 +57,7 @@ const tid = await readyTemplate(C.hod, C.ld, U.ld, { name: 'Auto', config: { mod
 const newAudit = async (name) => {
   const id = (await C.hod('POST', '/api/audits', { template_id: tid, name, flow: true })).j.id;
   assert.equal((await C.ld('POST', `/api/audits/${id}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2, reverifier: U.m3 } } })).status, 200);
+  assert.equal((await C.ld('POST', `/api/audits/${id}/start`, {})).status, 200);
   return id;
 };
 const aid = await newAudit('Assistant audit');
