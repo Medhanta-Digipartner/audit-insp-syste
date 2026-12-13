@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { leadAudit } from './_tpl.js';
 import { startPlatform, sqlstate } from './harness.js';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'macf-'));
 const { auditLines } = await import('../../public/select.js');
@@ -28,7 +29,7 @@ test('internal audit flow end to end', async () => {
   const { readyTemplate } = await import('./_tpl.js');
   const tid = await readyTemplate(Q, LD, U.ld, { name: 'T', config: cfg }, { company_items: [{ area: 'QS', title: 'Own', ref: 'SOP-QA-9', text: 'QA head signs every PQR.' }] });
   assert.equal((await M1('POST', '/api/audits', { template_id: tid, flow: true })).status, 403, 'member cannot start an internal audit');
-  const aid = (await Q('POST', '/api/audits', { template_id: tid, name: 'Flow 1', flow: true })).j.id;
+  const aid = await leadAudit(Q, LD, U.ld, tid, 'Flow 1');
   const a0 = (await Q('GET', '/api/audits/' + aid)).j; assert.deepEqual(a0.flow, { areas: {}, lines: {}, names: { [U.ld]: 'User ld' }, lead: U.ld }, 'the template lead comes with it'); assert.equal(a0.planned, true, 'not started');
   const lines = auditLines(DATA, a0.config); const qs = lines.filter((l) => l.area === 'QS');
   const k1 = qs.find((l) => l.kind === 'unit').key, k2 = qs.filter((l) => l.kind === 'unit')[1].key, kc = qs.find((l) => l.kind === 'company').key;
@@ -146,7 +147,7 @@ test('AI parts are not switched on: risk suggestions answer "unavailable" with t
   const Q = await login('qa'), M1 = await login('m1'), M2 = await login('m2');
   const tid = (await Q('POST', '/api/templates', { name: 'R', config: { markets: ['india'], plants: [] } })).j.id;
   const LD = await login('ld');
-  const aid = (await Q('POST', '/api/audits', { template_id: tid, name: 'Risk 1', flow: true, lead: U.ld })).j.id;
+  const aid = await leadAudit(Q, LD, U.ld, tid, 'Risk 1');
   const k = auditLines(DATA, (await Q('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
   await LD('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } });
   await LD('POST', `/api/audits/${aid}/start`, {});

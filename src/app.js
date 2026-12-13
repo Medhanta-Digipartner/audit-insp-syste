@@ -264,10 +264,25 @@ export function createApp(deps) {
     }
     return { name, cfg, site: u.company, lead };
   }
+  // owner 13 Dec 2026 (2nd rule): the internal audit of a finalised template, made by its lead (not started: he assigns the
+  // team and presses Start). Lead = the template's lead; site = the template's; today's date (server clock).
+  async function auditFromTemplate(tx, t, u, name) {
+    const d = new Date().toISOString().slice(0, 10); const lead = { id: t.lead_id, name: t.lead_name || u.name };
+    const flow = { areas: {}, lines: {}, names: { [lead.id]: lead.name }, lead: lead.id, planned: true };
+    const [r] = await tx`insert into audits (template_id, template_name, name, site, auditor, audit_date, header, config, data_version, updated_by, flow)
+      values (${t.id}, ${t.name}, ${str(name, 200) || `${t.name} – ${d}`}, ${t.site || u.company}, ${lead.name}, ${d}, ${sql.json({ auditors: [], auditees: [], rooms: [] })},
+        ${sql.json(t.config)}, ${DATA.version}, ${u.login}, ${sql.json(flow)}) returning id`;
+    const aid = Number(r.id);
+    await trail(tx, u, aid, '', 'audit created', '', 'not started', { template: t.name, 'lead auditor': lead.name });
+    return aid;
+  }
   async function templates(req, res, p, m, u) {
     if (p === '/api/templates' && m === 'GET') {
       const rows = u.role === 'qa' ? await sql`select * from templates order by updated desc` : await sql`select * from templates where lead_id = ${u.id} order by updated desc`;
-      return send(res, 200, rows.map((r) => tplOut(r, u)));
+      // the lead: his open internal audit of each template (none = a "Create audit" button on a finalised template)
+      const open = u.role === 'lead' ? new Map((await sql`select template_id, max(id) as id from audits where status = 'open' and flow is not null and flow->>'lead' = ${u.id}
+        group by template_id`).map((r) => [Number(r.template_id), Number(r.id)])) : new Map();
+      return send(res, 200, rows.map((r) => ({ ...tplOut(r, u), ...(u.role === 'lead' ? { audit_id: open.get(Number(r.id)) ?? null } : {}) })));
     }
     if (p === '/api/templates' && m === 'POST') {
       qaOnly(u); const b = await readBody(req); const sh = await tplShell(b, u);
@@ -279,7 +294,7 @@ export function createApp(deps) {
       });
       return send(res, 200, { id });
     }
-    const mm = p.match(/^\/api\/templates\/(\d+)(\/points|\/finalise|\/reopen|\/log)?$/);
+    const mm = p.match(/^\/api\/templates\/(\d+)(\/points|\/finalise|\/reopen|\/log|\/audit)?$/);
     if (!mm) throw new HttpErr(404, 'Not found');
     const [t] = await sql`select * from templates where id = ${+mm[1]}`;
     if (!t || (u.role !== 'qa' && t.lead_id !== u.id)) throw new HttpErr(404, 'Template not found');
@@ -307,6 +322,11 @@ export function createApp(deps) {
     }
     if (m !== 'PUT' && m !== 'POST') throw new HttpErr(405, 'Method not allowed');
     const b = await readBody(req);
+    if (sub === '/audit' && m === 'POST') { // a finalised template of this lead without an audit: his one-click "Create audit"
+      if (!isLead) throw new HttpErr(403, 'Only the lead auditor of this template can create its audit.');
+      if (t.status !== 'final') throw new HttpErr(409, 'Finalise the template first: finalising creates the audit.');
+      return send(res, 200, { ok: true, audit_id: await sql.begin((tx) => auditFromTemplate(tx, t, u, b.name)) });
+    }
     if (sub === '/reopen') {
       if (!(isLead || u.role === 'qa')) throw new HttpErr(403, 'Only the HoD or the lead auditor of this template can re-open it.');
       if (t.status !== 'final' || !t.lead_id) throw new HttpErr(409, t.lead_id ? 'This template is not finalised.' : 'Name a lead auditor first.');
@@ -325,11 +345,20 @@ export function createApp(deps) {
       return send(res, 200, { ok: true });
     }
     if (sub === '/finalise' && m === 'POST') {
-      await sql.begin(async (tx) => {
-        await tx`update templates set status = 'final', updated = now(), updated_by = ${u.login} where id = ${t.id}`;
+      // owner 13 Dec 2026 (2nd rule): finalising IS creating the internal audit (lead = the template's lead, not started).
+      // Re-open + finalise again: a not-started audit of this template takes the new points; a started one stays as it
+      // is and a new audit is made.
+      const audit_id = await sql.begin(async (tx) => {
+        const done = await tx`update templates set status = 'final', updated = now(), updated_by = ${u.login} where id = ${t.id} and status = 'with_lead' returning id`;
+        if (!done.length) throw new HttpErr(409, 'This template is already finalised.');
         await tlog(tx, u, t.id, 'template finalised', { 'points removed': Object.keys(cfg0.removed || {}).length, 'company points': (cfg0.company_items || []).length });
+        const [old] = await tx`select id from audits where template_id = ${t.id} and status = 'open' and flow->>'lead' = ${t.lead_id} and flow->>'planned' = 'true' order by id desc limit 1`;
+        if (!old) return auditFromTemplate(tx, t, u, b.name);
+        await tx`update audits set config = ${sql.json(cfg0)}, template_name = ${t.name}, data_version = ${DATA.version}, updated = now(), updated_by = ${u.login} where id = ${old.id}`;
+        await trail(tx, u, Number(old.id), '', 'points taken from the finalised template', '', '', { template: t.name });
+        return Number(old.id);
       });
-      return send(res, 200, { ok: true });
+      return send(res, 200, { ok: true, audit_id });
     }
     throw new HttpErr(404, 'Not found');
   }
@@ -935,30 +964,21 @@ export function createApp(deps) {
           areas_total: areas.length, areas_assigned: areas.filter((ar) => flow.areas?.[ar]?.answerer).length, ready: open && fs2.reverified === lines.length };
       }));
     }
-    if (p === '/api/audits' && m === 'POST') {
+    if (p === '/api/audits' && m === 'POST') { // the HoD's one-person audit only (owner 13 Dec 2026, 2nd rule: internal audits
+      // are made by the template's lead auditor when he finalises it, or with his "Create audit" on a finalised template)
       const b = await readBody(req);
-      qaOnly(u, 'Only the HoD can create an audit.');
+      qaOnly(u, 'Only the HoD can create a one-person audit.');
+      if (b.flow) throw new HttpErr(403, 'The lead auditor creates the internal audit when he finalises the template.');
       const [t] = await sql`select * from templates where id = ${Number(b.template_id) || 0}`;
       if (!t) throw new HttpErr(404, 'Template not found');
       if (t.status !== 'final') throw new HttpErr(409, 'This template is with the lead auditor: an audit can be made once the lead auditor finalises it.');
-      // owner 13 Dec 2026: the HoD creates the internal audit and picks its lead auditor; it stays "not started" (planned)
-      // until that lead assigns the team and presses Start
-      let lead = null;
-      if (b.flow && b.lead) { const pp = (await personCheck([b.lead], 'audit-lead')).get(b.lead); lead = { id: pp.id, name: pp.name }; }
-      else if (b.flow && t.lead_id) { // the template's lead comes with it while he is still an active lead auditor
-        const pp = (await holders({ ids: [t.lead_id], activeOnly: false }))[0];
-        if (pp && pp.active && roleOf(pp.codes) === 'lead') lead = { id: t.lead_id, name: t.lead_name || pp.name };
-      }
-      if (b.flow && !lead) throw new HttpErr(400, 'Choose the lead auditor of this audit (people with the Lead auditor right).');
-      const header = b.flow ? { auditors: [], auditees: [], rooms: [] } : await cleanHeader(b.header || {}, {});
-      const flow = b.flow ? { areas: {}, lines: {}, names: { [lead.id]: lead.name }, lead: lead.id, planned: true } : null;
+      const header = await cleanHeader(b.header || {}, {});
       const id = await sql.begin(async (tx) => {
         const [r] = await tx`insert into audits (template_id, template_name, name, site, auditor, audit_date, header, config, data_version, updated_by, flow)
-          values (${t.id}, ${t.name}, ${str(b.name, 200) || t.name + ' audit'}, ${u.company}, ${lead ? lead.name : names(header.auditors)}, ${str(b.audit_date, 20)},
-            ${sql.json(header)}, ${sql.json(t.config)}, ${DATA.version}, ${u.login}, ${flow ? sql.json(flow) : null}) returning id`;
+          values (${t.id}, ${t.name}, ${str(b.name, 200) || t.name + ' audit'}, ${u.company}, ${names(header.auditors)}, ${str(b.audit_date, 20)},
+            ${sql.json(header)}, ${sql.json(t.config)}, ${DATA.version}, ${u.login}, null) returning id`;
         const aid = Number(r.id);
-        if (flow) await trail(tx, u, aid, '', 'audit created', '', 'not started', { template: t.name, 'lead auditor': lead.name });
-        else await trail(tx, u, aid, '', 'audit.create', '', 'open', { template: t.name });
+        await trail(tx, u, aid, '', 'audit.create', '', 'open', { template: t.name });
         return aid;
       });
       return send(res, 200, { id });

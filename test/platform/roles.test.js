@@ -5,6 +5,7 @@
 // their rights and deactivation are core's (Team page: read-only people + the department list); one site per installation.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { leadAudit } from './_tpl.js';
 import { startPlatform } from './harness.js';
 import fs from 'node:fs';
 const { auditLines, FLOW_ANSWERS, NOT_MET, ROLES } = await import('../../public/select.js');
@@ -36,9 +37,8 @@ test('roles, lead auditor blind, three departments, risk-row decisions, closing'
   const tid = (await H('POST', '/api/templates', { name: 'T', config: { markets: ['india'], plants: [] } })).j.id;
   assert.equal((await L('POST', '/api/templates', { name: 'T', config: { markets: ['india'], plants: [] } })).status, 403, 'lead cannot make templates');
   assert.equal((await L('POST', '/api/audits', { template_id: tid, flow: true, lead: U.lead })).status, 403, 'lead cannot create audits');
-  assert.equal((await H('POST', '/api/audits', { template_id: tid, flow: true, lead: U.m1 })).status, 400, 'lead auditor must have the lead auditor role');
-  assert.equal((await H('POST', '/api/audits', { template_id: tid, flow: true })).status, 400, 'owner 13 Dec: the HoD picks the lead auditor');
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Roles 1', flow: true, lead: U.lead })).j.id;
+  assert.equal((await H('POST', '/api/audits', { template_id: tid, flow: true, lead: U.lead })).status, 403, 'owner 13 Dec: the HoD does not create internal audits');
+  const aid = await leadAudit(H, CC.lead, U.lead, tid, 'Roles 1');
   let a = (await H('GET', '/api/audits/' + aid)).j; assert.equal(a.flow.lead, U.lead); assert.equal(a.auditor, 'User lead');
   const lines = auditLines(DATA, a.config); const qs = lines.filter((l) => l.area === 'QS' && l.kind === 'unit');
   const [k1, k2] = [qs[0].key, qs[1].key];
@@ -116,7 +116,7 @@ test('roles, lead auditor blind, three departments, risk-row decisions, closing'
 test('attachments: only the answerer adds, lead auditor cannot read, kept on the line', async () => {
   const H = await login('hod'), AP = await login('ap'); await login('lead'); await login('m1'); await login('m2');
   const tid = (await H('POST', '/api/templates', { name: 'A', config: { markets: ['india'], plants: [] } })).j.id;
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Files', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(H, CC.lead, U.lead, tid, 'Files');
   const k = auditLines(DATA, (await H('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
   await (await login('lead'))('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } });
   await (await login('lead'))('POST', `/api/audits/${aid}/start`, {});
@@ -146,7 +146,7 @@ test('role access (owner 9 Dec, live click-through): templates + create audits =
   const { ROLE_PAGES, canUse } = await import('../../public/select.js');
   const tid = (await H('POST', '/api/templates', { name: 'Acc', config: { markets: ['india'], plants: [] } })).j.id;
   // owner 9 Dec: a lead auditor sees only the templates handed to him (none here)
-  assert.deepEqual((await L('GET', '/api/templates')).j, []); assert.equal((await L('GET', '/api/templates/' + tid)).status, 404);
+  assert.ok(!(await L('GET', '/api/templates')).j.some((x) => x.id === tid)); assert.equal((await L('GET', '/api/templates/' + tid)).status, 404);
   for (const [C, who] of [[M1, 'member'], [L, 'lead'], [AP, 'approver']]) {
     if (who !== 'lead') assert.equal((await C('GET', '/api/templates')).status, 403, who + ' template list');
     if (who !== 'lead') assert.equal((await C('GET', '/api/templates/' + tid)).status, 403, who + ' template');
@@ -169,7 +169,7 @@ test('role access (owner 9 Dec, live click-through): templates + create audits =
   assert.ok(canUse({ role: 'qa' }, 'templates') && canUse({ role: 'lead' }, 'team') && !canUse({ role: 'member' }, 'team') && !canUse({ role: 'approver' }, 'team'));
   assert.ok(!canUse({ role: 'lead' }, 'ask') && !canUse({ role: 'approver' }, 'fix') && canUse({ role: 'member' }, 'fix'));
   // the audit page gets its people inside the audit response (no Team call needed), without e-mails
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Acc 1', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(H, CC.lead, U.lead, tid, 'Acc 1');
   await L('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } });
   assert.ok(!(await M1('GET', '/api/audits')).j.some((x) => x.id === aid), 'not started: the team does not see it yet');
   assert.equal((await L('POST', `/api/audits/${aid}/start`, {})).status, 200);
@@ -187,7 +187,7 @@ test('deactivated in core: session ends at the next renewal; hidden from Team an
   const D = P.as(await P.person('d1', 'member')); U.d1 = P.ids.d1; await P.person('h2', 'qa'); U.h2 = P.ids.h2;
   const H = await login('hod'), L = await login('lead');
   const tid = (await H('POST', '/api/templates', { name: 'Deact', config: { markets: ['india'], plants: [] } })).j.id;
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Deact 1', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(H, CC.lead, U.lead, tid, 'Deact 1');
   assert.equal((await L('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.d1, verifier: U.m2 } } })).status, 200);
   assert.equal((await L('POST', `/api/audits/${aid}/start`, {})).status, 200);
   const k = auditLines(DATA, (await H('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
@@ -201,7 +201,7 @@ test('deactivated in core: session ends at the next renewal; hidden from Team an
   assert.equal((await (await login('ap'))('GET', '/api/audits/' + aid)).j.answers[k].ans.name, 'User d1'); // HoD: no answers while open
   assert.equal((await L('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.d1, verifier: U.m2 } } })).status, 200, 'an existing assignment can stay');
   assert.equal((await L('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.d1 } } })).status, 400, 'not newly assignable');
-  assert.equal((await H('POST', '/api/audits', { template_id: tid, flow: true, lead: U.h2 })).status, 400, 'owner 13 Dec: a HoD is not the lead auditor of an audit');
+  assert.equal((await H('PUT', '/api/audits/' + aid, { lead: U.h2 })).status, 400, 'owner 13 Dec: a HoD is not the lead auditor of an audit');
   await P.setActive('d1', true);
   assert.equal((await P.person('d1', 'member')).first.status, 200, 'reactivated in core: signs in again');
 });

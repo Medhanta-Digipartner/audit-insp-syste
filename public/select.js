@@ -120,7 +120,7 @@ export const STATES = { '': 'Not answered', answered: 'Answered – to verify', 
 // 'lead' = Lead auditor: assigns people + departments per area / point of HIS audits, starts them, and sees NO point
 // content. 'member' = audit team member: auditor / verifier / re-verifier (per audit, by assignment).
 // 'approver' = final approver (HoD designee): closing summary, approves / rejects the closure.
-export const ROLES = { qa: 'HoD / senior management (templates, creates audits and picks the lead auditor, re-opens audits)', lead: 'Lead auditor (assigns the team and starts his audits; sees no point content)',
+export const ROLES = { qa: 'HoD / senior management (template shells and their lead auditor, re-opens audits)', lead: 'Lead auditor (sets the points, finalises = creates the audit, assigns the team and starts it; sees no point content)',
   member: 'Audit team member (auditor, verifier, re-verifier)', approver: 'Final approver (approves and closes audits)',
   viewer: 'Viewer (closed audits: closing summary, report, exports; read only)' };
 // Platform (round 1, 10 Dec 2026): rights come ONLY from core's permissions claim. Each role is a permission code (the

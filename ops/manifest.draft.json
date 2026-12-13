@@ -4,11 +4,11 @@
   "permissions": [
     {
       "code": "audit.template.setup",
-      "label": "HoD: make template shells, create audits and pick their lead auditor, re-open audits"
+      "label": "HoD: make template shells and pick their lead auditor, re-open audits"
     },
     {
       "code": "audit.template.finalise",
-      "label": "Lead auditor: set the points of templates handed to him, finalise them; assign the team of his audits and start them"
+      "label": "Lead auditor: set the points of templates handed to him and finalise them (this creates the audit); assign the team and start the audit"
     },
     {
       "code": "audit.audit.perform",

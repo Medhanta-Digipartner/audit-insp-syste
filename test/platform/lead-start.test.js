@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { startPlatform } from './harness.js';
-import { readyTemplate } from './_tpl.js';
+import { readyTemplate, leadAudit } from './_tpl.js';
 const { auditLines, canAssign, isStarted } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
 const P = await startPlatform('ls-'); const db = P.auditSu;
@@ -30,9 +30,9 @@ test('select.js: canAssign = the lead auditor of that audit only; isStarted', ()
 
 test('HoD creates the audit and picks the lead; only that lead assigns and starts it', async () => {
   // the HoD creates: a lead auditor is required and must hold the Lead auditor right (not a HoD, not a member)
-  for (const who of ['h2', 'two', 'm1']) assert.equal((await C.hod('POST', '/api/audits', { template_id: tid, flow: true, lead: U[who] })).status, 400, who + ' as lead');
-  assert.equal((await C.lead('POST', '/api/audits', { template_id: tid, flow: true, lead: U.lead })).status, 403, 'a lead auditor does not create audits');
-  const aid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'LS 1', flow: true })).j.id; // the template's lead comes with it
+  assert.equal((await C.hod('POST', '/api/audits', { template_id: tid, flow: true, lead: U.lead })).status, 403, 'the HoD does not create internal audits');
+  assert.equal((await C.lead('POST', '/api/audits', { template_id: tid, flow: true })).status, 403);
+  const aid = await leadAudit(C.hod, C.lead, U.lead, tid, 'LS 1'); // the template's lead comes with it
   const a = (await C.hod('GET', '/api/audits/' + aid)).j;
   assert.equal(a.flow.lead, U.lead); assert.equal(a.planned, true); assert.equal(a.hod_view, true);
   const lines = auditLines(DATA, a.config); const qs = lines.filter((l) => l.area === 'QS'); const [k1, k2] = [qs[0].key, qs[1].key];
@@ -87,7 +87,7 @@ test('HoD creates the audit and picks the lead; only that lead assigns and start
 });
 
 test('audits made before 13 Dec keep working (no planned flag; HoD-made assignment; HoD or nobody as lead)', async () => {
-  const mk = async (name, flow) => { const id = (await C.hod('POST', '/api/audits', { template_id: tid, name, flow: true, lead: U.lead })).j.id;
+  const mk = async (name, flow) => { const id = await leadAudit(C.hod, C.lead, U.lead, tid, name);
     await db`update audits set flow = ${db.json(flow)} where id = ${id}`; return id; }; // the flow as stored before (throwaway DB)
   const cfg = (await C.hod('GET', '/api/templates/' + tid)).j.config;
   const k = auditLines(DATA, { ...cfg, removed: {}, company_items: [] }).find((l) => l.area === 'QS').key;
@@ -110,4 +110,37 @@ test('audits made before 13 Dec keep working (no planned flag; HoD-made assignme
   assert.equal((await post('lead', a3, '/assign', { areas: { QS: { answerer: U.m1 } } })).status, 404, 'not his audit');
   assert.equal((await C.hod('PUT', '/api/audits/' + a3, { lead: U.lead })).status, 200);
   assert.equal((await post('lead', a3, '/assign', { areas: { QS: { answerer: U.m1 } } })).status, 200);
+});
+
+test('owner 13 Dec (2nd rule): Finalise by the lead creates the audit; re-open keeps a not-started one; "Create audit" for stuck templates', async () => {
+  const H = C.hod, L = C.lead; const rid = DATA.items.find((x) => x.id.startsWith('SchM-I-')).id;
+  const t = (await H('POST', '/api/templates', { name: 'Fin', config: { markets: ['india'], plants: [] }, lead: U.lead })).j.id;
+  assert.equal((await H('POST', `/api/templates/${t}/finalise`, {})).status, 403, 'not the HoD');
+  let r = await L('POST', `/api/templates/${t}/finalise`, {});
+  assert.equal(r.status, 200); const a1 = r.j.audit_id; assert.ok(a1, 'finalise returns the new audit');
+  let a = (await L('GET', '/api/audits/' + a1)).j;
+  assert.equal(a.lead_view, true); assert.equal(a.planned, true); assert.equal(a.flow.lead, U.lead); assert.equal(a.site, 'Pune plant'); assert.equal(a.template_id, t);
+  assert.equal((await L('POST', `/api/templates/${t}/finalise`, {})).status, 409, 'finalise twice: refused, no second audit');
+  const count = async () => (await db`select count(*)::int n from audits where template_id = ${t}`)[0].n;
+  assert.equal(await count(), 1);
+  assert.equal((await L('GET', '/api/templates')).j.find((x) => x.id === t).audit_id, a1, 'the lead\'s template row links its open audit');
+  // re-open + change points + finalise: the not-started audit takes the new points (same audit)
+  assert.equal((await L('POST', `/api/templates/${t}/reopen`, { reason: 'drop a clause' })).status, 200);
+  assert.equal((await L('PUT', `/api/templates/${t}/points`, { removed: { [rid]: 'not made here' } })).status, 200);
+  r = await L('POST', `/api/templates/${t}/finalise`, {}); assert.equal(r.j.audit_id, a1); assert.equal(await count(), 1);
+  assert.equal((await db`select config from audits where id = ${a1}`)[0].config.removed[rid], 'not made here');
+  // once started, a re-open + finalise makes a NEW audit; the started one stays as it was
+  assert.equal((await post('lead', a1, '/assign', { areas: { QS: { answerer: U.m1, verifier: U.m2 } } })).status, 200);
+  assert.equal((await post('lead', a1, '/start')).status, 200);
+  assert.equal((await L('POST', `/api/templates/${t}/reopen`, { reason: 'next cycle' })).status, 200);
+  r = await L('POST', `/api/templates/${t}/finalise`, {}); assert.notEqual(r.j.audit_id, a1); assert.equal(await count(), 2);
+  // a finalised template without an audit (finalised before this rule): only its lead gets "Create audit"
+  const old = Number((await db`insert into templates (name, config, data_version, updated_by, lead_id, lead_name, status)
+    values ('Stuck', ${db.json({ markets: ['india'], plants: [] })}, 'v', 'x', ${U.lead}, 'User lead', 'final') returning id`)[0].id);
+  assert.equal((await L('GET', '/api/templates')).j.find((x) => x.id === old).audit_id, null);
+  assert.equal((await H('POST', `/api/templates/${old}/audit`, {})).status, 403, 'not the HoD');
+  assert.equal((await C.lead2('POST', `/api/templates/${old}/audit`, {})).status, 404, 'not his template');
+  r = await L('POST', `/api/templates/${old}/audit`, {}); assert.equal(r.status, 200);
+  a = (await L('GET', '/api/audits/' + r.j.audit_id)).j; assert.equal(a.planned, true); assert.equal(a.flow.lead, U.lead);
+  assert.equal((await L('GET', '/api/templates')).j.find((x) => x.id === old).audit_id, r.j.audit_id);
 });

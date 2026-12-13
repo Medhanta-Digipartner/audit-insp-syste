@@ -6,3 +6,16 @@ export async function readyTemplate(H, L, leadId, body, points) {
   const f = await L('POST', `/api/templates/${id}/finalise`, {}); if (f.status !== 200) throw new Error('finalise: ' + JSON.stringify(f.j));
   return id;
 }
+// owner 13 Dec 2026 (2nd rule): an internal audit comes from the template's lead auditor: Finalise creates it, or his
+// "Create audit" on a finalised template. A template without that lead gets him from the HoD first (shell edit).
+export async function leadAudit(H, L, leadId, tid, name) {
+  const ok = (r, what) => { if (r.status !== 200) throw new Error(what + ': ' + JSON.stringify(r.j)); return r; };
+  let t = (await H('GET', '/api/templates/' + tid)).j;
+  if (t.lead_id !== leadId) {
+    if (t.status === 'final' && t.lead_id) ok(await H('POST', `/api/templates/${tid}/reopen`, { reason: 'test: other lead' }), 'reopen');
+    ok(await H('PUT', '/api/templates/' + tid, { name: t.name, config: t.config, lead: leadId }), 'lead');
+    t = (await H('GET', '/api/templates/' + tid)).j;
+  }
+  const r = ok(t.status === 'final' ? await L('POST', `/api/templates/${tid}/audit`, { name }) : await L('POST', `/api/templates/${tid}/finalise`, { name }), 'audit');
+  return r.j.audit_id;
+}

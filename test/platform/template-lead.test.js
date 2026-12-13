@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { leadAudit } from './_tpl.js';
 import { startPlatform } from './harness.js';
 const { auditLines } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
@@ -28,7 +29,8 @@ test('template shell by the HoD, points + finalise by its lead, audit only from 
   assert.equal(t.status, 'with_lead'); assert.equal(t.site, 'Pune plant', 'the platform site'); assert.equal(t.lead_id, U.lead); assert.equal(t.lead_name, 'User lead');
   assert.equal(t.config.removed, undefined, 'the HoD gets no point edits'); assert.equal(t.config.company_items, undefined);
   assert.equal(t.points_removed, 0); assert.equal(t.company_points, 0);
-  assert.equal((await H('POST', '/api/audits', { template_id: tid, flow: true })).status, 409, 'not finalised yet');
+  assert.equal((await H('POST', '/api/audits', { template_id: tid, flow: true })).status, 403, 'owner 13 Dec: no HoD internal audit');
+  assert.equal((await L('POST', `/api/templates/${tid}/audit`, {})).status, 409, 'not finalised yet');
   // who sees the template
   assert.equal((await L2('GET', '/api/templates/' + tid)).status, 404, 'another lead');
   assert.equal((await M('GET', '/api/templates/' + tid)).status, 403);
@@ -55,7 +57,7 @@ test('template shell by the HoD, points + finalise by its lead, audit only from 
   const log = (await H('GET', `/api/templates/${tid}/log`)).j.map((x) => x.action + (x.detail.reason ? ': ' + x.detail.reason : ''));
   assert.deepEqual(log.filter((x) => /finalised|re-opened/.test(x)), ['template finalised', 'template re-opened: Add sterile points', 'template finalised']);
   // audit from the final template: its points, site and lead come with it
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'A1', flow: true })).j.id;
+  const aid = await leadAudit(H, L, U.lead, tid, 'A1');
   const a = (await H('GET', '/api/audits/' + aid)).j; assert.equal(a.site, 'Pune plant'); assert.equal(a.flow.lead, U.lead); assert.equal(a.flow.names[U.lead], 'User lead', 'name as at saving'); assert.equal(a.config.removed[rid], 'not made here');
   // single points are assigned by the lead; the HoD cannot assign at all (owner 13 Dec)
   const k = auditLines(DATA, a.config).find((l) => l.area === 'QS').key;
@@ -65,8 +67,7 @@ test('template shell by the HoD, points + finalise by its lead, audit only from 
   assert.deepEqual((await L('GET', '/api/audits/' + aid)).j.answers, {}, 'the lead still sees no answers');
   // existing templates (before this change) count as final
   const old = Number((await db`insert into templates (name, config, data_version, updated_by) values ('Old', ${db.json({ markets: ['india'], plants: [] })}, 'v', 'x') returning id`)[0].id);
-  assert.equal((await H('POST', '/api/audits', { template_id: old, flow: true })).status, 400, 'no lead on the template: the HoD must pick one');
-  assert.equal((await H('POST', '/api/audits', { template_id: old, flow: true, lead: U.lead2 })).status, 200);
+  assert.ok(await leadAudit(H, L2, U.lead2, old), 'no lead on it: the HoD names one, that lead finalises = audit');
   // a template without a lead is final at once (all points; nobody edits points)
   const t3 = (await H('POST', '/api/templates', { name: 'No lead', config: cfg })).j.id;
   assert.equal((await H('GET', '/api/templates/' + t3)).j.status, 'final'); assert.equal((await H('GET', '/api/templates/' + t3)).j.points_removed, 0);

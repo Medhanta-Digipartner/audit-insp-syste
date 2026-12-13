@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { startPlatform } from './harness.js';
-import { readyTemplate } from './_tpl.js';
+import { readyTemplate, leadAudit } from './_tpl.js';
 const { auditLines } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
 const P = await startPlatform('r2-'); const db = P.auditSu;
@@ -15,7 +15,7 @@ for (const [k, role] of [['hod', 'qa'], ['ld', 'lead'], ['m1', 'member'], ['m2',
   ['two', ['audit.template.setup', 'audit.audit.close']], ['three', ['audit.audit.close', 'audit.template.finalise', 'audit.audit.verify']]]) { const b = await P.person(k, role); U[k] = b.sub; C[k] = P.as(b); }
 test.after(() => P.close());
 const tid = await readyTemplate(C.hod, C.ld, U.ld, { name: 'R2', config: { mode: 'points', markets: ['india'], plants: [] } });
-const newAudit = async (name) => (await C.hod('POST', '/api/audits', { template_id: tid, name, flow: true })).j.id;
+const newAudit = async (name) => await leadAudit(C.hod, C.ld, U.ld, tid, name);
 
 test('1. gap warning: only people holding the verify right count as verifier / re-verifier', async () => {
   const aid = await newAudit('Gaps'); const lines = auditLines(DATA, (await C.hod('GET', '/api/audits/' + aid)).j.config);

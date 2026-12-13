@@ -8,6 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { leadAudit } from './_tpl.js';
 import { startPlatform } from './harness.js';
 const { auditLines } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
@@ -21,7 +22,7 @@ test.after(() => P.close());
 test('ACL matrix: role x audit route (need to know)', async () => {
   const H = C.hod;
   const tid = (await H('POST', '/api/templates', { name: 'ACL', config: { mode: 'points', markets: ['india'], plants: [] } })).j.id;
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Flow', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(H, C.lead, U.lead, tid, 'Flow');
   const cfg = (await H('GET', '/api/audits/' + aid)).j.config; const lines = auditLines(DATA, cfg);
   const [A1, A2] = [...new Set(lines.map((l) => l.area))];
   // only members can be picked
@@ -133,7 +134,7 @@ test('ACL matrix: role x audit route (need to know)', async () => {
 test('ACL: own points only, and past work stays visible read-only', async () => {
   const H = C.hod;
   const tid = (await H('POST', '/api/templates', { name: 'ACL2', config: { mode: 'points', markets: ['india'], plants: [] } })).j.id;
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Flow2', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(H, C.lead, U.lead, tid, 'Flow2');
   const cfg = (await H('GET', '/api/audits/' + aid)).j.config; const lines = auditLines(DATA, cfg);
   const areas = [...new Set(lines.map((l) => l.area))]; const [A1] = areas;
   const fillAll = (a1) => Object.fromEntries(areas.map((ar) => [ar, ar === A1 ? a1 : { answerer: U.mx, verifier: U.m3, reverifier: U.m3y }]));
@@ -172,7 +173,7 @@ test('ACL: own points only, and past work stays visible read-only', async () => 
 test('ACL: empty slots belong to the area team', async () => {
   const H = C.hod;
   const tid = (await H('POST', '/api/templates', { name: 'ACL3', config: { mode: 'points', markets: ['india'], plants: [] } })).j.id;
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Flow3', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(H, C.lead, U.lead, tid, 'Flow3');
   const cfg = (await H('GET', '/api/audits/' + aid)).j.config; const lines = auditLines(DATA, cfg);
   const areas = [...new Set(lines.map((l) => l.area))]; const [QS, PR] = areas;
   const inPR = lines.filter((l) => l.area === PR).map((l) => l.key); const inQS = lines.filter((l) => l.area === QS).map((l) => l.key);
@@ -210,7 +211,7 @@ test('ACL: empty slots belong to the area team', async () => {
 test('gaps: assign response, trail entry, header and closing', async () => {
   const H = C.hod;
   const tid = (await H('POST', '/api/templates', { name: 'ACL4', config: { mode: 'points', markets: ['india'], plants: [] } })).j.id;
-  const aid = (await H('POST', '/api/audits', { template_id: tid, name: 'Flow4', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(H, C.lead, U.lead, tid, 'Flow4');
   const cfg = (await H('GET', '/api/audits/' + aid)).j.config; const lines = auditLines(DATA, cfg);
   const [QS, PR] = [...new Set(lines.map((l) => l.area))]; const nQ = lines.filter((l) => l.area === QS).length, nP = lines.filter((l) => l.area === PR).length;
   assert.deepEqual((await H('GET', '/api/audits/' + aid)).j.gaps, [], 'nothing assigned: no warning');

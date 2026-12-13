@@ -706,5 +706,5 @@ export async function viewTeam() {
       h('button', { class: 'btn sm', title: 'Remove', onclick: () => go('DELETE', d) }, '✕')))),
     h('div', { class: 'row', style: 'margin-top:8px' }, dn, h('button', { class: 'btn sm pri', onclick: () => { if (dn.value.trim()) go('POST', dn.value); } }, 'Add department'), msg)));
   } else if (T.departments.length) out.append(h('div', { class: 'panel' }, h('h3', {}, 'Departments'), h('p', { class: 'small' }, T.departments.join(', '))));
-  $app().replaceChildren(h('h1', {}, 'Team'), h('p', { class: 'small muted' }, 'HoD: makes checklists, creates audits and picks their lead auditor. Lead auditor: assigns people and departments and starts the audit (sees no point content). Audit team: answers, verifies and re-verifies what is assigned. Final approver: approves and closes audits.'), out);
+  $app().replaceChildren(h('h1', {}, 'Team'), h('p', { class: 'small muted' }, 'HoD: makes checklist shells and picks their lead auditor. Lead auditor: sets the points, finalises (creates the audit), assigns people and departments and starts the audit (sees no point content). Audit team: answers, verifies and re-verifies what is assigned. Final approver: approves and closes audits.'), out);
 }

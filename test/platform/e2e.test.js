@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { leadAudit } from './_tpl.js';
 import { startPlatform, core } from './harness.js';
 const { auditLines } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
@@ -42,12 +43,12 @@ test('browser: each role signs in through core and sees its pages; HoD sees no p
   await C.hod('POST', '/api/team/departments', { name: 'Production' });
   const tid = (await C.hod('POST', '/api/templates', { name: 'E2E', config: { markets: ['india'], plants: [] } })).j.id;
   const oid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'One-person E2E' })).j.id;
-  const aid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'Internal E2E', flow: true, lead: U.lead })).j.id;
+  const aid = await leadAudit(C.hod, C.lead, U.lead, tid, 'Internal E2E');
   const cfg = (await C.ap('GET', '/api/audits/' + aid)).j.config; const k = auditLines(DATA, cfg).find((l) => l.area === 'QS').key;
   assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, dept: 'Production', verifier: U.m2 } } })).status, 200);
   assert.equal((await C.lead('POST', `/api/audits/${aid}/start`, {})).status, 200);
   // owner 13 Dec: a second audit the lead starts on the screen (HoD created it and picked the lead)
-  const aid2 = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'Planned E2E', flow: true, lead: U.lead })).j.id;
+  const aid2 = await leadAudit(C.hod, C.lead, U.lead, tid, 'Planned E2E');
   assert.equal((await C.lead('POST', `/api/audits/${aid2}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } })).status, 200);
   assert.equal((await C.m1('POST', `/api/audits/${aid}/line`, { key: k, action: 'answer', a: 'Compliant', note: 'E2E-SECRET-NOTE' })).status, 200);
 

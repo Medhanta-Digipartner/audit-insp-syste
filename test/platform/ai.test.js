@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startPlatform } from './harness.js';
-import { readyTemplate } from './_tpl.js';
+import { readyTemplate, leadAudit } from './_tpl.js';
 import { startBridge, bridgeConfig } from '../../ops/ai-bridge/bridge.mjs';
 const { auditLines } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
@@ -31,7 +31,7 @@ const wait = async (Cx, kind, job) => { for (let i = 0; i < 200; i++) { const r 
 
 // a points audit, QS area: auditor m1, verifier m2, re-verifier m3
 const tid = await readyTemplate(C.hod, C.ld, U.ld, { name: 'AI', config: { mode: 'points', markets: ['india'], plants: ['oral-solid'] } });
-const aid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'AI audit', flow: true })).j.id;
+const aid = await leadAudit(C.hod, C.ld, U.ld, tid, 'AI audit');
 const lines = auditLines(DATA, (await C.hod('GET', '/api/audits/' + aid)).j.config);
 const qs = lines.filter((l) => l.area === 'QS' && l.kind === 'point' && l.point.clauses.length); const k = qs[0].key, k2 = qs[1].key;
 assert.equal((await C.ld('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2, reverifier: U.m3 } } })).status, 200);

@@ -146,12 +146,11 @@ async function viewHome() {
           t.config.plants.length ? t.config.plants.join(', ') : 'general GMP only'),
         h('div', { class: 'small muted' }, `${pts ? (isBeta() ? 'audit points (Beta) · ' : 'audit points · ') : ''}${n.length} ${pts ? 'points' : 'items'} · ${cp} lines to answer · ${t.points_removed} removed · ${t.company_points} company items · saved ${fmtDate(t.updated)}`)),
       h('div', { class: 'row' }, h('a', { class: 'btn sm', href: '#/template/' + t.id }, 'Open'),
-        qa() && fin && h('button', { class: 'btn sm pri', onclick: (e) => createAudit(t, e.target.closest('.li')) }, 'Create audit'),
         qa() ? h('button', { class: 'btn sm', onclick: () => copyTemplate(t) }, 'Copy') : null,
         qa() && h('button', { class: 'btn sm danger', onclick: async () => { if (confirm(`Delete template "${t.name}"? Audits made from it stay.`)) { await call('DELETE', '/api/templates/' + t.id); route(); } } }, 'Delete'))));
   }
   const al = h('div', { class: 'list' });
-  if (!audits.length) al.append(h('p', { class: 'muted' }, 'No audits yet. Create one from a template.'));
+  if (!audits.length) al.append(h('p', { class: 'muted' }, 'No audits yet. The lead auditor sets the points of his template, finalises it (that creates the audit), assigns the team and starts it.'));
   for (const a of audits) {
     const done = a.done; const w = (x) => a.total && x ? (100 * x / a.total) + '%' : '0';
     const mine = a.mine && a.mine.answer + a.mine.verify + a.mine.reverify ? h('div', { class: 'small mywork' }, 'Your work: ',
@@ -171,6 +170,7 @@ async function viewHome() {
   }
   $app.replaceChildren(findBox(),
     h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Templates'), qa() ? h('a', { class: 'btn pri', href: '#/template/new' }, '+ New template') : null),
+    qa() ? h('p', { class: 'small muted' }, 'You make the template shell and pick its lead auditor. The lead auditor sets the points, finalises (that creates the audit), assigns the team and starts it.') : null,
     h('div', { class: 'panel' }, tl),
     h('h1', {}, 'Audits'), h('div', { class: 'panel' }, al),
     h('p', { class: 'small muted' }, `Library: ${DATA.counts.items} regulation items (Schedule M, EU GMP, US 21 CFR), version ${DATA.version}.`));
@@ -186,7 +186,11 @@ async function viewMyWork() {
   const tlist = tpls.length ? h('div', { class: 'panel' }, h('h3', {}, 'Templates handed to you'), h('div', { class: 'list' }, tpls.map((t) => h('div', { class: 'li' },
     h('div', {}, h('div', { class: 'ctitle' }, t.name, ' ', h('span', { class: 'badge ' + (t.status === 'final' ? 'co' : 'info') }, t.status === 'final' ? 'Finalised' : 'Set the points')),
       h('div', { class: 'small muted' }, [t.site, `${t.points_removed} removed · ${t.company_points} company points`].filter(Boolean).join(' · '))),
-    h('div', { class: 'row' }, h('a', { class: 'btn sm pri', href: '#/template/' + t.id }, t.status === 'final' ? 'View' : 'Open and set points')))))) : '';
+    h('div', { class: 'row' }, t.status !== 'final' ? h('a', { class: 'btn sm pri', href: '#/template/' + t.id }, 'Open and set points')
+      : [h('a', { class: 'btn sm', href: '#/template/' + t.id }, 'View'),
+        // owner 13 Dec: finalising creates the audit; a finalised template without an open audit gets a one-click "Create audit"
+        t.audit_id ? h('a', { class: 'btn sm pri', href: '#/audit/' + t.audit_id }, 'Open audit')
+          : h('button', { class: 'btn sm pri', onclick: async () => { try { location.hash = '#/audit/' + (await call('POST', `/api/templates/${t.id}/audit`, {})).audit_id; } catch (e) { alert(e.message); } } }, 'Create audit')]))))) : '';
   if (role === 'viewer') rows = audits.filter((a) => a.status === 'closed'); // read only: closed audits (the server lists only these)
   else if (role === 'lead') rows = audits.filter((a) => a.status === 'open'); // withdrawn = like closed (lead 10 Dec)
   else if (role === 'approver') rows = audits.filter((a) => a.status === 'open').sort((x, y) => (y.ready ? 1 : 0) - (x.ready ? 1 : 0));
@@ -210,7 +214,7 @@ async function viewMyWork() {
   }
   if (!rows.length) list.append(h('p', { class: 'muted' }, role === 'viewer' ? 'No closed audit yet.' : role === 'lead' ? 'No open audit has you as lead auditor.' : role === 'approver' ? 'No open internal audit.' : 'Nothing is waiting for you right now.'));
   const title = { lead: 'My audits (lead auditor)', approver: 'Audits to close', viewer: 'Closed audits' }[role] || 'My work';
-  const hint = { viewer: 'Read only: the closing summary, the report and the exports of closed audits.', lead: 'Set the points of the templates handed to you and finalise them. For each audit the HoD gives you: assign the auditor, verifier and re-verifier (and departments) by area or by single point, then press Start.', approver: 'Review the closing summary and approve or reject the closure when every point is decided.' }[role]
+  const hint = { viewer: 'Read only: the closing summary, the report and the exports of closed audits.', lead: 'Set the points of the templates handed to you and finalise them: finalising creates the audit. Then assign the auditor, verifier and re-verifier (and departments) by area or by single point, and press Start.', approver: 'Review the closing summary and approve or reject the closure when every point is decided.' }[role]
     || 'Points assigned to you to answer, and points waiting for your verification or re-verification.';
   $app.replaceChildren(h('h1', {}, title), h('p', { class: 'small muted' }, hint), tlist, h('div', { class: 'panel' }, list));
 }
@@ -242,32 +246,6 @@ export async function withdraw(a) {
   const reason = prompt(`Withdraw audit "${a.name}"? It is kept, marked withdrawn, with its audit trail. Reason:`);
   if (!reason?.trim()) return;
   try { await call('DELETE', '/api/audits/' + a.id, { reason: reason.trim() }); location.hash = '#/'; route(); } catch (e) { alert(e.message); }
-}
-// Create audit: QA chooses "Internal audit" (assign, answer, verify, re-verify; owner 29 Nov) or the one-person audit. Owner
-// 13 Dec: for an internal audit the HoD only picks the lead auditor; the lead assigns the team and presses Start.
-async function createAudit(t, row) {
-  row.querySelector('.startbox')?.remove();
-  const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
-  const today = serverNow().toISOString().slice(0, 10); // the server's clock (a simulated plant runs on fictional dates)
-  const name = h('input', { type: 'text', value: `${t.name} – ${today}`, style: 'flex:1;min-width:220px' });
-  const flow = h('input', { type: 'checkbox', checked: qa(), disabled: !qa() });
-  // owner 9 Dec (slide 3): the HoD picks the plant and the lead auditor from lists
-  const leads = T.people.filter((p) => p.role === 'lead');
-  const lead = h('select', {}, h('option', { value: '' }, leads.length ? 'Choose the lead auditor…' : 'No lead auditor yet (Team page)'), leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
-  const site = siteSelect([...(T.sites || []), ...(t.site ? [t.site] : [])], t.site, 'Choose the site / plant…');
-  const flowBits = h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', site), h('label', { class: 'f' }, 'Lead auditor (required)', lead));
-  flow.addEventListener('change', () => { flowBits.style.display = flow.checked ? '' : 'none'; });
-  const err = h('span', { class: 'err small' });
-  const box = h('div', { class: 'startbox panel', style: 'flex-basis:100%' }, h('label', { class: 'f' }, 'Audit name', name),
-    h('label', { class: 'small', style: 'display:block;margin:8px 0' }, flow, ' Internal audit: you pick the lead auditor; he assigns the team and starts the audit; each answer is verified and re-verified by two other people; the final approver closes it',
-      qa() ? null : h('span', { class: 'muted' }, ' (only the HoD can create one)')),
-    qa() ? flowBits : null,
-    h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: async () => {
-      try { const r = await call('POST', '/api/audits', { template_id: t.id, name: name.value, flow: flow.checked, audit_date: today,
-        ...(flow.checked ? { site: site.value, ...(lead.value ? { lead: lead.value } : {}) } : {}) }); location.hash = '#/audit/' + r.id; }
-      catch (e) { err.textContent = e.message; }
-    } }, 'Create'), h('button', { class: 'btn', onclick: () => box.remove() }, 'Cancel'), err));
-  row.append(box); name.focus();
 }
 async function copyTemplate(t) {
   const name = prompt('Name of the copy', t.name + ' (copy)'); if (name == null) return;
@@ -540,8 +518,8 @@ async function viewTemplate(id) {
   const finalise = h('button', { class: 'btn pri', onclick: async () => {
     if (dirty && !confirm('Save your point changes and finalise?')) return;
     try { if (dirty) await call('PUT', `/api/templates/${id}/points`, { removed: cfg.removed, company_items: cfg.company_items });
-      if (!confirm('Finalise the template? The HoD can then create audits from it. Changing it later needs a reason.')) return;
-      await call('POST', `/api/templates/${id}/finalise`, {}); dirty = false; viewTemplate(id); } catch (e) { msg.textContent = e.message; msg.className = 'small err'; } } }, 'Finalise template');
+      if (!confirm('Finalise the template? This creates the audit: you then assign the team and press Start. Changing the template later needs a reason.')) return;
+      const r = await call('POST', `/api/templates/${id}/finalise`, {}); dirty = false; location.hash = '#/audit/' + r.audit_id; } catch (e) { msg.textContent = e.message; msg.className = 'small err'; } } }, 'Finalise template');
   const reopen = h('button', { class: 'btn', onclick: async () => {
     const reason = prompt('Why re-open this finalised template? (required, kept in the log)'); if (reason == null) return;
     try { await call('POST', `/api/templates/${id}/reopen`, { reason }); viewTemplate(id); } catch (e) { msg.textContent = e.message; msg.className = 'small err'; } } }, 'Re-open (with a reason)');
@@ -963,7 +941,7 @@ function viewItem(id) {
 
 // ---------- account ----------
 function viewAccount() {
-  const RIGHTS = { 'audit.template.setup': 'HoD: template shells, create audits and pick their lead auditor, re-open audits', 'audit.template.finalise': 'Lead auditor: set the points of templates handed to you, finalise them; assign the team of your audits and start them',
+  const RIGHTS = { 'audit.template.setup': 'HoD: template shells and their lead auditor, re-open audits', 'audit.template.finalise': 'Lead auditor: set the points of templates handed to you and finalise them (this creates the audit); assign the team and start the audit',
     'audit.audit.perform': 'Audit team: answer the points assigned to you (auditor)', 'audit.audit.verify': 'Audit team: verify and re-verify points', 'audit.audit.close': 'Final approver: approve or reject the closure of audits' };
   $app.replaceChildren(h('h1', {}, 'Account'), h('div', { class: 'panel' }, h('p', {}, ME.name, ' · ', ME.login, ' · ', ME.company),
     h('p', {}, h('b', {}, 'Role: '), ROLES[ME.role] || ME.role),
