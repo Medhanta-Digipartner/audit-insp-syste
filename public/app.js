@@ -465,8 +465,19 @@ async function viewTemplate(id) {
       if (!vis.length && !rem.length && !companies.length && ui.q) continue;
       const det = h('details', { class: 'area', open: ui.open.has(area) || (!!ui.q && vis.length < 200) });
       const inner = h('div', { class: 'areabody' });
+      // owner 13 Dec: the lead removes a whole area with ONE reason (the same removed keys as one point) and puts it back
+      const allRem = xs.every(isRem); const nRem = xs.filter(isRem).length;
+      const areaBtn = !(edit && isLead) ? null : h('button', { class: 'btn sm', onclick: (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (allRem) { for (const x of xs) delete cfg.removed[x.key]; dirty = true; return drawBody(); }
+        const why = prompt(`Remove the whole area "${AREA_NAMES[area] || area}" (${xs.length - nRem} ${pts ? 'points' : 'items'}) from the template? Reason (required):`);
+        if (!why?.trim()) return;
+        for (const x of xs) if (!isRem(x)) cfg.removed[x.key] = why.trim();
+        dirty = true; drawBody();
+      } }, allRem ? 'Put back whole area' : 'Remove whole area');
       det.append(h('summary', {}, h('span', {}, AREA_NAMES[area] || area),
-        h('span', { class: 'c' }, `${vis.length} ${pts ? 'points' : 'items'}${companies.length ? ' + ' + companies.length + ' company' : ''}${rem.length ? ' · ' + rem.length + ' removed' : ''}`)), inner);
+        h('span', { class: 'c' }, allRem ? ['Removed: ', h('i', {}, cfg.removed[xs[0].key]), companies.length ? ' · ' + companies.length + ' company' : '']
+          : `${vis.length} ${pts ? 'points' : 'items'}${companies.length ? ' + ' + companies.length + ' company' : ''}${nRem ? ' · ' + nRem + ' removed' : ''}`, areaBtn ? ' ' : '', areaBtn)), inner);
       const fill = () => {
         inner.replaceChildren(); licNoted = false;
         for (const c of companies) inner.append(companyCard(c));

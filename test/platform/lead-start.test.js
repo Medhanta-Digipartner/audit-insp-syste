@@ -144,3 +144,28 @@ test('owner 13 Dec (2nd rule): Finalise by the lead creates the audit; re-open k
   a = (await L('GET', '/api/audits/' + r.j.audit_id)).j; assert.equal(a.planned, true); assert.equal(a.flow.lead, U.lead);
   assert.equal((await L('GET', '/api/templates')).j.find((x) => x.id === old).audit_id, r.j.audit_id);
 });
+
+test('owner 13 Dec: the lead removes a whole area with one reason; the finalised audit has none of its points', async () => {
+  const { selectPoints, selectOthers, otherKey } = await import('../../public/select.js');
+  const H = C.hod, L = C.lead; const cfg0 = { mode: 'points', markets: ['india'], plants: [] };
+  const t = (await H('POST', '/api/templates', { name: 'Area', config: cfg0, lead: U.lead })).j.id;
+  const cfg = (await L('GET', '/api/templates/' + t)).j.config;
+  // the same keys the screen uses (selectPoints / selectOthers with removed kept), every key of one area
+  const keys = [...selectPoints(DATA, cfg, { keepRemoved: true }).map((p) => ({ key: 'P:' + p.id, area: p.area })),
+    ...selectOthers(DATA, cfg, { keepRemoved: true }).map((o) => ({ key: otherKey(o), area: o.area }))];
+  const before = auditLines(DATA, cfg); const area = before.map((l) => l.area).find((a) => a !== 'QS');
+  const inArea = keys.filter((x) => x.area === area).map((x) => x.key); assert.ok(inArea.length > 1);
+  const removed = Object.fromEntries(inArea.map((k) => [k, 'No such area at this site']));
+  assert.equal((await L('PUT', `/api/templates/${t}/points`, { removed })).status, 200);
+  const tl = (await L('GET', '/api/templates/' + t)).j;
+  assert.equal(tl.points_removed, inArea.length, 'every key of the area stored'); assert.deepEqual(Object.keys(tl.config.removed).sort(), [...inArea].sort());
+  const aid = (await L('POST', `/api/templates/${t}/finalise`, {})).j.audit_id;
+  const lines = auditLines(DATA, (await L('GET', '/api/audits/' + aid)).j.config);
+  assert.ok(before.some((l) => l.area === area)); assert.ok(!lines.some((l) => l.area === area), 'the area is gone from the audit');
+  assert.equal(lines.length, before.filter((l) => l.area !== area).length, 'the other areas are untouched');
+  // put back: deleting those keys brings the area back (re-open + finalise: the not-started audit takes it)
+  assert.equal((await L('POST', `/api/templates/${t}/reopen`, { reason: 'area is back' })).status, 200);
+  assert.equal((await L('PUT', `/api/templates/${t}/points`, { removed: {} })).status, 200);
+  assert.equal((await L('POST', `/api/templates/${t}/finalise`, {})).j.audit_id, aid);
+  assert.equal(auditLines(DATA, (await L('GET', '/api/audits/' + aid)).j.config).length, before.length);
+});
