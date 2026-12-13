@@ -140,7 +140,7 @@ async function viewHome() {
     const cp = auditLines(DATA, c).length;
     const fin = (t.status || 'final') === 'final';
     tl.append(h('div', { class: 'li' },
-      h('div', {}, h('div', { class: 'ctitle' }, t.name, ' ', h('span', { class: 'badge ' + (fin ? 'co' : 'info') }, fin ? 'Finalised' : 'With lead auditor')),
+      h('div', {}, h('div', { class: 'ctitle' }, t.name, ' ', h('span', { class: 'badge ' + (fin && t.lead_id ? 'co' : 'info') }, !t.lead_id ? 'No lead auditor yet' : fin ? 'Finalised' : 'With lead auditor')),
         t.site || t.lead_name ? h('div', { class: 'small muted' }, [t.site, t.lead_name && 'Lead auditor: ' + t.lead_name].filter(Boolean).join(' · ')) : '',
         h('div', { class: 'small muted' }, t.config.markets.map((m) => MARKETS[m].label).join(' · '), ' — ',
           t.config.plants.length ? t.config.plants.join(', ') : 'general GMP only'),
@@ -387,10 +387,12 @@ async function viewTemplate(id) {
   const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
   const siteSel = siteSelect([...(T.sites || []), ...(t.site ? [t.site] : [])], t.site, '—');
   const leads = T.people.filter((p) => p.role === 'lead');
-  const leadSel = h('select', {}, h('option', { value: '' }, leads.length ? 'No lead auditor (the template is final at once, all points)' : 'No lead auditor yet (Team page)'),
+  const leadSel = h('select', {}, h('option', { value: '' }, leads.length ? 'No lead auditor yet (pick one: he sets the points and creates the audit)' : 'No lead auditor yet (Team page)'),
     leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
   siteSel.onchange = leadSel.onchange = () => { dirty = true; };
-  const statusText = status === 'final' ? 'Finalised' + (t.lead_name ? ` by the lead auditor (${t.lead_name})` : '') : `With the lead auditor (${t.lead_name}): points being set`;
+  // a template saved without a lead auditor counts as final (all points) but gets no audit: say so (owner 13 Dec flow)
+  const statusText = status === 'final' ? (t.lead_id ? `Finalised by the lead auditor (${t.lead_name})` : 'No lead auditor yet: pick one; he sets the points and finalises (that creates the audit)')
+    : `With the lead auditor (${t.lead_name}): points being set`;
   const name = h('input', { type: 'text', value: t.name, placeholder: 'Template name, e.g. "Unit 2 – oral solids, EU + US export"', style: 'width:100%', oninput: () => { dirty = true; } });
   const msg = h('span', { class: 'small' });
   const stat = h('div', { class: 'stat' });
@@ -413,7 +415,7 @@ async function viewTemplate(id) {
   function drawSettings() {
     settings.replaceChildren();
     add(settings, shellEdit() ? h('label', { class: 'f' }, 'Template name *', name) : h('div', { class: 'f' }, h('div', { class: 'small muted' }, 'Template name'), h('div', { class: 'rtitle' }, t.name)),
-      isNew ? null : h('div', { class: 'small' }, h('span', { class: 'badge ' + (status === 'final' ? 'co' : 'info') }, statusText)),
+      isNew ? null : h('div', { class: 'small' }, h('span', { class: 'badge ' + (status === 'final' && t.lead_id ? 'co' : 'info') }, statusText)),
       shellEdit() ? h('div', { class: 'row' }, h('label', { class: 'f' }, 'Site / plant', siteSel), h('label', { class: 'f' }, 'Lead auditor (sets the points and finalises)', leadSel))
         : h('div', { class: 'small' }, h('b', {}, 'Site / plant: '), t.site || ME?.company || '—', ' · ', h('b', {}, 'Lead auditor: '), t.lead_name || '—'),
       DATA.points ? [h('div', { class: 'step' }, 'Checklist style'), h('div', { class: 'chips' },
@@ -466,8 +468,8 @@ async function viewTemplate(id) {
       const det = h('details', { class: 'area', open: ui.open.has(area) || (!!ui.q && vis.length < 200) });
       const inner = h('div', { class: 'areabody' });
       // owner 13 Dec: the lead removes a whole area with ONE reason (the same removed keys as one point) and puts it back
-      const allRem = xs.every(isRem); const nRem = xs.filter(isRem).length;
-      const areaBtn = !(edit && isLead) ? null : h('button', { class: 'btn sm', onclick: (e) => {
+      const allRem = xs.length > 0 && xs.every(isRem); const nRem = xs.filter(isRem).length; // an area with nothing in scope: no button
+      const areaBtn = !(edit && isLead) || !xs.length ? null : h('button', { class: 'btn sm', onclick: (e) => {
         e.preventDefault(); e.stopPropagation();
         if (allRem) { for (const x of xs) delete cfg.removed[x.key]; dirty = true; return drawBody(); }
         const why = prompt(`Remove the whole area "${AREA_NAMES[area] || area}" (${xs.length - nRem} ${pts ? 'points' : 'items'}) from the template? Reason (required):`);
