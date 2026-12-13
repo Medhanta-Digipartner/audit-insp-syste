@@ -130,7 +130,7 @@ label.f > input, label.f > select, label.f > textarea { color: var(--fg); font-w
 .formsec { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
 
 /* ---------- steps bar ---------- */
-.steps { list-style: none; display: flex; gap: 0; margin: 0 0 16px; padding: 12px 14px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; counter-reset: s; scrollbar-width: thin; }
+.steps { position: relative; list-style: none; display: flex; gap: 0; margin: 0 0 16px; padding: 12px 14px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; counter-reset: s; scrollbar-width: thin; }
 .steps li { flex: 1 1 0; min-width: 84px; display: flex; flex-direction: column; align-items: center; gap: 5px; position: relative; font-size: 12.5px; color: var(--muted); text-align: center; }
 .steps li::before { content: ''; position: absolute; top: 13px; right: 50%; width: 100%; height: 2px; background: var(--line-strong); z-index: 0; }
 .steps li:first-child::before { display: none; }
@@ -462,3 +462,18 @@ tr.gapline td { color: var(--bad); font-size: .85em; padding-top: 0; background:
   .dlg-b .btn { flex: 1 1 auto; justify-content: center; }
 }
 .fieldgrid select { width: 100%; }
+/* phone: wide tables (assignment, risk rows) become one card per row, each cell with its column name */
+@media (max-width: 700px) {
+  table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: 100%; }
+  table.stack thead, table.stack tr.hd { display: none; }
+  table.stack tr { border-bottom: 1px solid var(--line-strong); padding: 8px 0; }
+  table.stack td { border: 0 !important; padding: 3px 4px; }
+  table.stack td[data-label]::before { content: attr(data-label); display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+  table.stack td.num { text-align: left; }
+  table.asg.stack select { max-width: none; }
+  table.asg.stack td.arname { max-width: none; font-size: 15px; }
+  table.asg.stack tr.gapline { padding: 4px; }
+  table.stack tr[hidden] { display: none; }
+  .asgwrap { max-height: none; border: 0; }
+}
+[hidden] { display: none !important; }

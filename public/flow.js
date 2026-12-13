@@ -99,9 +99,9 @@ const decCell = (d) => (!d ? h('td', { class: 'muted' }, '–') : h('td', {}, h(
 // read-only risk table; with the verifier / re-verifier decision columns when they exist (dec: [[label, rd], ...])
 function riskView(v, dec = []) {
   const risks = v.risks; if (!risks?.length) return null; const o = riskOverall(risks); const cols = dec.filter(([, rd]) => rd?.length);
-  const tb = h('table', { class: 'risktbl' }, h('tr', {}, RISK_HEAD.map((x) => h('th', {}, x)), cols.map(([l]) => h('th', {}, l))),
-    risks.map((r, i) => h('tr', {}, h('td', {}, r.risk, SRC_TAG[r.src] ? h('div', { class: 'small muted' }, SRC_TAG[r.src] + (r.sl ? ', suggested ' + r.sl : '')) : null),
-      h('td', {}, critBadge(r.level)), h('td', { class: 'pre' }, r.mitigation || ''), cols.map(([, rd]) => decCell(rd[i])))));
+  const tb = h('table', { class: 'risktbl stack' }, h('tr', { class: 'hd' }, RISK_HEAD.map((x) => h('th', {}, x)), cols.map(([l]) => h('th', {}, l))),
+    risks.map((r, i) => h('tr', {}, h('td', { 'data-label': RISK_HEAD[0] }, r.risk, SRC_TAG[r.src] ? h('div', { class: 'small muted' }, SRC_TAG[r.src] + (r.sl ? ', suggested ' + r.sl : '')) : null),
+      h('td', { 'data-label': RISK_HEAD[1] }, critBadge(r.level)), h('td', { class: 'pre', 'data-label': RISK_HEAD[2] }, r.mitigation || ''), cols.map(([l, rd]) => { const c = decCell(rd[i]); c.dataset.label = l; return c; }))));
   return h('div', { class: 'riskbox' }, risks.some((r) => r.src !== 'manual') ? aiNote() : null,
     v.sug?.overall?.reason ? h('div', { class: 'aisec' }, h('h4', {}, 'What can potentially go wrong'), h('p', { class: 'small' }, v.sug.overall.reason)) : null,
     h('div', { class: 'aisec' }, h('h4', {}, 'Risk assessment table'), h('div', { class: 'tbl' }, tb), h('div', { class: 'small' }, h('b', {}, 'Overall criticality (highest row): '), critBadge(o.level))));
@@ -518,7 +518,7 @@ export async function viewFlowAudit(a) {
     const pick = (v, dsel) => { const s = h('select', { onchange: () => { const p = doers.find((x) => x.id === s.value); if (p?.dept && !dsel.value && T.departments.includes(p.dept)) dsel.value = p.dept; } }, personOpts(doers, v)); return s; };
     // UI revamp (13 Dec): sticky header; per area "Copy this row to all areas" (front end only: fills the other rows, Save sends them as always)
     const tbody = h('tbody');
-    const tb = h('table', { class: 'asg' }, h('thead', {}, h('tr', {}, ['Area', '# of check points', 'Auditor', 'Auditor dept', 'Verifier', 'Verifier dept', 'Re-verifier', 'Re-verifier dept'].map((x) => h('th', { scope: 'col' }, x)))), tbody);
+    const tb = h('table', { class: 'asg stack' }, h('thead', {}, h('tr', {}, ['Area', '# of check points', 'Auditor', 'Auditor dept', 'Verifier', 'Verifier dept', 'Re-verifier', 'Re-verifier dept'].map((x) => h('th', { scope: 'col' }, x)))), tbody);
     const KEYS = ['answerer', 'dept', 'verifier', 'vdept', 'reverifier', 'rdept'];
     const copyAll = (from) => {
       for (const ar of areas) if (ar !== from) for (const k of KEYS) { const v = sel[from][k].value; if ([...sel[ar][k].options].some((o) => o.value === v)) sel[ar][k].value = v; }
@@ -533,8 +533,8 @@ export async function viewFlowAudit(a) {
       sel[ar] = { dept, vdept, rdept, answerer: pick(e.answerer, dept), verifier: pick(e.verifier, vdept), reverifier: pick(e.reverifier, rdept) };
       for (const k of ['answerer', 'verifier', 'reverifier']) sel[ar][k].addEventListener('change', () => recheck());
       tbody.append(h('tr', {}, h('td', { class: 'arname' }, AREA_NAMES[ar] || ar, areas.length > 1 ? h('div', {}, h('button', { type: 'button', class: 'btn sm ghost copyall', title: 'Copy the auditor, verifier, re-verifier and departments of this area to every area', onclick: () => copyAll(ar) }, 'Copy this row to all areas')) : null),
-        h('td', { class: 'num' }, lines.filter((l) => l.area === ar).length),
-        KEYS.map((k) => h('td', {}, sel[ar][k]))));
+        h('td', { class: 'num', 'data-label': '# of check points' }, lines.filter((l) => l.area === ar).length),
+        KEYS.map((k, i) => h('td', { 'data-label': ['Auditor', 'Auditor dept', 'Verifier', 'Verifier dept', 'Re-verifier', 'Re-verifier dept'][i] }, sel[ar][k]))));
       warn[ar] = h('tr', { class: 'gapline', hidden: true }, h('td', { colspan: 8 }, '')); tbody.append(warn[ar]);
     }
     recheck();

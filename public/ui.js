@@ -60,6 +60,12 @@ export function pageHead(title, sub, ...actions) {
 export const STEPS = ['Template', 'Points', 'Finalised', 'Team', 'Started', 'Answered', 'Verified', 'Closed'];
 // at = index of the current step (0-7); every step before it is done. done = true marks the last step done too (closed).
 export function stepper(at, done = false) {
+  const ol = stepList(at, done);
+  // a narrow screen scrolls the bar: bring the current step into view once it is on the page
+  requestAnimationFrame(() => requestAnimationFrame(() => { const n = ol.querySelector('[aria-current]'); if (n && ol.scrollWidth > ol.clientWidth) ol.scrollLeft = n.offsetLeft - ol.clientWidth / 2 + n.clientWidth / 2; }));
+  return ol;
+}
+function stepList(at, done) {
   return h('ol', { class: 'steps', 'aria-label': 'Where this audit is' }, STEPS.map((s, i) => {
     const st = i < at || (done && i === at) ? 'done' : i === at ? 'now' : 'todo';
     return h('li', { class: 'step-' + st, ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s));
