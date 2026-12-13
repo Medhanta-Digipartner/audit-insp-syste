@@ -461,7 +461,7 @@ tr.gapline td { color: var(--bad); font-size: .85em; padding-top: 0; background:
   .phead-a { width: 100%; }
   .dlg-b .btn { flex: 1 1 auto; justify-content: center; }
 }
-.fieldgrid select { width: 100%; }
+.fieldgrid select, .fieldgrid input { width: 100%; }
 /* phone: wide tables (assignment, risk rows) become one card per row, each cell with its column name */
 @media (max-width: 700px) {
   table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: 100%; }

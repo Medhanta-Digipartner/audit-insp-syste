@@ -791,7 +791,7 @@ async function viewAudit(id) {
   $app.replaceChildren(
     backLink('#/', 'Templates & audits'),
     pageHead('Audit', null, h('a', { class: 'btn sm', href: `/api/audits/${id}/export.xlsx` }, 'Export Excel'), h('a', { class: 'btn sm', href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('a', { class: 'btn sm', href: '#/print/' + id }, 'Print'), closeBtn),
-    h('div', { class: 'panel' }, h('div', { class: 'row' }, h('label', { class: 'f', style: 'flex:2' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site', fSite), h('label', { class: 'f' }, 'Date', fDate)),
+    h('div', { class: 'panel' }, h('div', { class: 'fieldgrid' }, h('label', { class: 'f wide' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site', fSite), h('label', { class: 'f' }, 'Date', fDate)),
       h('div', { class: 'row hdrpick' }, h('div', { class: 'f' }, h('b', { class: 'small' }, 'Auditors'), pk('auditors', 'employee')),
         h('div', { class: 'f' }, h('b', { class: 'small' }, 'Auditees'), pk('auditees', 'employee')), h('div', { class: 'f' }, h('b', { class: 'small' }, 'Rooms / areas audited'), pk('rooms', 'room'))),
       mode === 'points' && isBeta() ? h('div', { style: 'margin-top:6px' }, betaNote()) : null,

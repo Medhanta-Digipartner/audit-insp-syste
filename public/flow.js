@@ -421,7 +421,7 @@ export async function viewFlowAudit(a) {
       const bA = h('button', { type: 'button', class: 'Yes', onclick: () => { st.ok = true; paint(); } }, 'Accept');
       const bR = h('button', { type: 'button', class: 'No', onclick: () => { st.ok = false; paint(); } }, 'Reject');
       const paint = () => { bA.classList.toggle('on', st.ok === true); bR.classList.toggle('on', st.ok === false); };
-      return { st, c, tr: h('tr', {}, h('td', {}, `R${i + 1} `, r.risk), h('td', {}, critBadge(r.level)), h('td', {}, h('div', { class: 'ans' }, bA, bR), c)) };
+      return { st, c, tr: h('tr', {}, h('td', { 'data-label': 'Potential risk' }, `R${i + 1} `, r.risk), h('td', { 'data-label': 'Criticality' }, critBadge(r.level)), h('td', { 'data-label': 'Your decision' }, h('div', { class: 'ans' }, bA, bR), c)) };
     });
     const go = async (action, extra) => {
       err.textContent = '';
@@ -431,7 +431,7 @@ export async function viewFlowAudit(a) {
     };
     const reject = h('button', { class: 'btn sm danger', onclick: () => { if (!comment.value.trim()) { err.textContent = 'Write why it is rejected.'; comment.focus(); return; } go('return', { reason: comment.value }); } }, 'Reject (send back)');
     return h('div', { class: 'sform' }, h('div', { class: 'small' }, h('b', {}, `Your step (${label}): accept or reject this point`)),
-      rows.length ? h('div', { class: 'tbl' }, h('table', { class: 'risktbl' }, h('tr', {}, ['Potential risk', 'Criticality', 'Your decision'].map((x) => h('th', {}, x))), rows.map((x) => x.tr))) : null,
+      rows.length ? h('div', { class: 'tbl' }, h('table', { class: 'risktbl stack' }, h('tr', { class: 'hd' }, ['Potential risk', 'Criticality', 'Your decision'].map((x) => h('th', {}, x))), rows.map((x) => x.tr))) : null,
       h('div', { class: 'row' }, comment, h('button', { class: 'btn sm pri', onclick: () => go(act, { comment: comment.value }) }, 'Accept'), reject, err));
   }
 
