@@ -10,6 +10,7 @@ import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLE
   stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
   byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine } from './app.js';
+import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
 const SHORT = { 'Partially compliant': 'Partially', 'Conditionally compliant': 'Conditionally', 'Not compliant': 'Not compliant', Compliant: 'Compliant', 'N/A': 'N/A' };
@@ -73,7 +74,7 @@ function riskBlock(v, ctx) {
     const f = ctx.form(); msg.className = 'small'; msg.textContent = '';
     if (!NOT_MET.has(f.a)) { msg.textContent = 'Choose Not / Partially / Conditionally compliant first.'; return; }
     if ((f.note + ' ' + f.ev).trim().length < 20) { msg.className = 'small err'; msg.textContent = 'First write the observation (at least a sentence): the suggestion is built from it.'; return; }
-    if (read().length && !confirm('Replace the rows typed here with the AI suggestion?')) return;
+    if (read().length && !(await askConfirm('Replace the rows typed here with the AI suggestion?', { ok: 'Replace' }))) return;
     btn.disabled = true; const t0 = Date.now();
     const tick = () => { msg.textContent = `Working on the suggestion… this can take a few minutes (${Math.round((Date.now() - t0) / 1000)} s). You can keep filling the form.`; };
     try {
@@ -164,7 +165,7 @@ function autoPanel(id, onDone) {
   };
   const poll = async () => { if (!document.body.contains(box)) return; try { show(await call('GET', `/api/audits/${id}/auto`)); } catch (x) { out.replaceChildren(h('span', { class: 'err' }, x.message)); } };
   const go = h('button', { class: 'btn pri big', disabled: !ME.auto, onclick: async () => {
-    if (!confirm('Run the Audit Assistant? It reads the plant data (read-only), fills drafts on points nobody has answered yet, and then suggests risks and fixes for the points not met.\n\nA full run can take a few hours. It runs in the background: you can leave the page and come back.')) return;
+    if (!(await askConfirm('Run the Audit Assistant? It reads the plant data (read-only), fills drafts on points nobody has answered yet, and then suggests risks and fixes for the points not met.\n\nA full run can take a few hours. It runs in the background: you can leave the page and come back.', { title: 'Run the Audit Assistant', ok: 'Run Audit Assistant' }))) return;
     go.disabled = true; try { show(await call('POST', `/api/audits/${id}/auto`, { period_from: from.value, period_to: to.value })); } catch (x) { go.disabled = false; out.replaceChildren(h('span', { class: 'err' }, x.message)); }
   } }, '▶ Run Audit Assistant');
   add(box, h('h3', {}, 'Run the Audit Assistant'), h('p', { class: 'small muted' }, 'It checks the plant data of the connected products with fixed test cards and fills each point as a draft. People still answer, verify and re-verify.'),
@@ -488,8 +489,8 @@ export async function viewFlowAudit(a) {
         for (const l of ls) { const asg = assigneeOf(flow, l);
           const s = h('select', { class: 'small', onchange: async () => {
             const lines2 = { ...(flow.lines || {}) }; if (s.value) lines2[l.key] = { ...(lines2[l.key] || {}), answerer: s.value }; else delete lines2[l.key];
-            if (!gapOk(assignGaps({ ...flow, lines: lines2 }, lines, answers, VER))) { s.value = flow.lines?.[l.key]?.answerer || ''; return; }
-            try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: flow.areas, lines: lines2 }); flow = r.flow; showGaps(r.gaps); } catch (x) { alert(x.message); s.value = flow.lines?.[l.key]?.answerer || ''; }
+            if (!(await gapOk(assignGaps({ ...flow, lines: lines2 }, lines, answers, VER)))) { s.value = flow.lines?.[l.key]?.answerer || ''; return; }
+            try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: flow.areas, lines: lines2 }); flow = r.flow; showGaps(r.gaps); } catch (x) { tell(x.message); s.value = flow.lines?.[l.key]?.answerer || ''; }
           } }, personOpts(doers.filter((p) => p.id !== asg.verifier && p.id !== asg.reverifier), flow.lines?.[l.key]?.answerer, 'area default'));
           body.append(h('div', { class: 'li' }, h('div', { class: 'small', style: 'flex:1' }, lineTitle(l)), s)); } });
       box.append(det);
@@ -497,10 +498,10 @@ export async function viewFlowAudit(a) {
     return box;
   }
   // saving an assignment that leaves points nobody can verify / re-verify: confirm with the list (the server writes a trail entry)
-  function gapOk(g) {
+  async function gapOk(g) {
     if (!g.length) return true;
-    return confirm('With this assignment some points cannot be finished:\n\n' + g.map((x) => `- ${AREA_NAMES[x.area] || x.area}: ${gapText(x)}`).join('\n')
-      + '\n\nSave anyway? (This is written to the audit trail.)');
+    return askConfirm('With this assignment some points cannot be finished:\n\n' + g.map((x) => `- ${AREA_NAMES[x.area] || x.area}: ${gapText(x)}`).join('\n')
+      + '\n\nSave anyway? (This is written to the audit trail.)', { title: 'Some points cannot be finished', ok: 'Save anyway' });
   }
   function assignPanel() {
     const areas = [...groups.keys()].filter((ar) => lines.some((l) => l.area === ar));
@@ -525,7 +526,7 @@ export async function viewFlowAudit(a) {
     const save = h('button', { class: 'btn pri sm', onclick: async () => {
       err.textContent = '';
       const areasOut = Object.fromEntries(Object.entries(sel).map(([ar, s]) => [ar, Object.fromEntries(Object.entries(s).map(([k, x]) => [k, x.value]))]));
-      if (!gapOk(recheck())) return;
+      if (!(await gapOk(recheck()))) return;
       try { const r = await call('POST', `/api/audits/${id}/assign`, { areas: areasOut, lines: flow.lines }); flow = r.flow; showGaps(r.gaps); err.replaceChildren(h('span', { class: 'ok' }, 'Saved ✓')); if (!a.lead_view && !a.hod_view) { counts(); drawBody(); } }
       catch (x) { err.textContent = x.message; }
     } }, 'Save assignments');
@@ -561,7 +562,7 @@ export async function viewFlowAudit(a) {
     const go = h('button', { class: 'btn pri', onclick: async () => {
       const none = lines.filter((l) => !assigneeOf(flow, l).answerer).length;
       const warn = [none ? `${none} point${none > 1 ? 's have' : ' has'} no auditor yet.` : '', ...assignGaps(flow, lines, answers, VER).map((x) => `${AREA_NAMES[x.area] || x.area}: ${gapText(x)}`)].filter(Boolean);
-      if (!confirm((warn.length ? 'Please note:\n\n' + warn.join('\n') + '\n\n' : '') + 'Start the audit now? The audit team then sees their points. You can still change the assignment later.')) return;
+      if (!(await askConfirm((warn.length ? 'Please note:\n\n' + warn.join('\n') + '\n\n' : '') + 'Start the audit now? The audit team then sees their points. You can still change the assignment later.', { title: 'Start audit', ok: 'Start audit' }))) return;
       try { await call('POST', `/api/audits/${id}/start`, {}); location.reload(); } catch (x) { err.textContent = x.message; }
     } }, 'Start audit');
     return h('div', { class: 'panel' }, h('h3', {}, 'Start the audit'),
