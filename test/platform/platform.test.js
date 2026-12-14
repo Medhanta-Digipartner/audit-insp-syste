@@ -28,8 +28,8 @@ test.after(async () => { await P?.close(); fs.rmSync(tmp, { recursive: true }); 
 
 const ALL = CODES.qa; // the HoD: templates, audits (one-person audits are the HoD's only)
 const CFG = { markets: ['india'], plants: ['oral-solid'] };
-async function newAudit(b) {
-  const t = (await b.api('POST', '/api/templates', { name: 'T', config: CFG })).json.id;
+async function newAudit(b) { // a one-person audit needs a final template: an older one (no lead auditor, before 14 Dec), made in the database
+  const t = Number((await auditSu`insert into templates (name, config, data_version, updated_by) values ('T', ${auditSu.json({ mode: 'clauses', ...CFG, audiences: ['manufacturer'], removed: {}, company_items: [] })}, 'v', 'x') returning id`)[0].id);
   return (await b.api('POST', '/api/audits', { template_id: t, name: 'A' })).json.id;
 }
 

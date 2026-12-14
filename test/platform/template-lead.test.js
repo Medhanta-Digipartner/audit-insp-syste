@@ -68,7 +68,38 @@ test('template shell by the HoD, points + finalise by its lead, audit only from 
   // existing templates (before this change) count as final
   const old = Number((await db`insert into templates (name, config, data_version, updated_by) values ('Old', ${db.json({ markets: ['india'], plants: [] })}, 'v', 'x') returning id`)[0].id);
   assert.ok(await leadAudit(H, L2, U.lead2, old), 'no lead on it: the HoD names one, that lead finalises = audit');
-  // a template without a lead is final at once (all points; nobody edits points)
-  const t3 = (await H('POST', '/api/templates', { name: 'No lead', config: cfg })).j.id;
-  assert.equal((await H('GET', '/api/templates/' + t3)).j.status, 'final'); assert.equal((await H('GET', '/api/templates/' + t3)).j.points_removed, 0);
+  // owner 14 Dec 2026: no template without a lead auditor any more
+  assert.equal((await H('POST', '/api/templates', { name: 'No lead', config: cfg })).status, 400);
+});
+
+test('owner 14 Dec: the lead auditor is mandatory (template create and shell save; an audit lead is changed, never cleared)', async () => {
+  const H = await login('hod'), L = await login('lead');
+  const cfg = { markets: ['india'], plants: [] };
+  for (const lead of [undefined, null, '']) {
+    const r = await H('POST', '/api/templates', { name: 'No lead', config: cfg, lead });
+    assert.equal(r.status, 400, String(lead)); assert.match(r.j.error, /Lead auditor required/);
+  }
+  const tid = (await H('POST', '/api/templates', { name: 'With lead', config: cfg, lead: U.lead })).j.id;
+  for (const lead of [undefined, null, '']) assert.equal((await H('PUT', '/api/templates/' + tid, { name: 'With lead', config: cfg, lead })).status, 400, 'shell save without a lead: ' + lead);
+  assert.equal((await H('GET', '/api/templates/' + tid)).j.lead_id, U.lead, 'the lead is kept');
+  // an older template without a lead (before 14 Dec): the HoD's shell save must name one
+  const old = Number((await db`insert into templates (name, config, data_version, updated_by) values ('Old no lead', ${db.json(cfg)}, 'v', 'x') returning id`)[0].id);
+  assert.equal((await H('GET', '/api/templates/' + old)).j.lead_id, null, 'shown (with the "Lead auditor missing" prompt), not an error');
+  assert.equal((await H('PUT', '/api/templates/' + old, { name: 'Old no lead', config: cfg })).status, 400);
+  assert.equal((await H('PUT', '/api/templates/' + old, { name: 'Old no lead', config: cfg, lead: U.lead2 })).status, 200);
+  assert.equal((await H('GET', '/api/templates/' + old)).j.status, 'with_lead');
+  // the audit: the HoD changes its lead, never clears it
+  const aid = await leadAudit(H, L, U.lead, tid, 'Lead test');
+  for (const lead of [null, '']) {
+    const r = await H('PUT', '/api/audits/' + aid, { name: 'Lead test', lead }); assert.equal(r.status, 400, 'clear: ' + lead); assert.match(r.j.error, /needs a lead auditor/);
+  }
+  assert.equal((await H('GET', '/api/audits/' + aid)).j.flow.lead, U.lead);
+  assert.equal((await H('PUT', '/api/audits/' + aid, { name: 'Lead test 2' })).status, 200, 'no lead in the body: kept');
+  assert.equal((await H('PUT', '/api/audits/' + aid, { name: 'Lead test 2', lead: U.lead2 })).status, 200, 'changed');
+  assert.equal((await H('GET', '/api/audits/' + aid)).j.flow.lead, U.lead2);
+  // an older audit without a lead: a save must name one
+  await db`update audits set flow = flow - 'lead' where id = ${aid}`;
+  const r = await H('PUT', '/api/audits/' + aid, { name: 'Lead test 3' }); assert.equal(r.status, 400); assert.match(r.j.error, /Lead auditor missing/);
+  assert.equal((await H('PUT', '/api/audits/' + aid, { name: 'Lead test 3', lead: U.lead })).status, 200);
+  assert.equal((await H('GET', '/api/audits/' + aid)).j.flow.lead, U.lead);
 });

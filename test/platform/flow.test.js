@@ -145,7 +145,7 @@ test('team (platform): people and rights from core; the HoD keeps the department
 
 test('AI parts are not switched on: risk suggestions answer "unavailable" with the same access rule', async () => {
   const Q = await login('qa'), M1 = await login('m1'), M2 = await login('m2');
-  const tid = (await Q('POST', '/api/templates', { name: 'R', config: { markets: ['india'], plants: [] } })).j.id;
+  const tid = (await Q('POST', '/api/templates', { name: 'R', config: { markets: ['india'], plants: [] }, lead: U.ld })).j.id;
   const LD = await login('ld');
   const aid = await leadAudit(Q, LD, U.ld, tid, 'Risk 1');
   const k = auditLines(DATA, (await Q('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;

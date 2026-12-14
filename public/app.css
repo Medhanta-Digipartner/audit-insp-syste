@@ -131,7 +131,8 @@ label.f > input, label.f > select, label.f > textarea { color: var(--fg); font-w
 
 /* ---------- steps bar ---------- */
 .steps { position: relative; list-style: none; display: flex; gap: 0; margin: 0 0 16px; padding: 12px 14px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; counter-reset: s; scrollbar-width: thin; }
-.steps li { flex: 1 1 0; min-width: 84px; display: flex; flex-direction: column; align-items: center; gap: 5px; position: relative; font-size: 12.5px; color: var(--muted); text-align: center; }
+.steps li { flex: 1 1 0; min-width: 96px; display: flex; flex-direction: column; align-items: center; gap: 5px; position: relative; font-size: 12.5px; line-height: 1.25; color: var(--muted); text-align: center; }
+.step-l { padding: 0 4px; } /* owner 14 Dec: longer labels wrap to two lines */
 .steps li::before { content: ''; position: absolute; top: 13px; right: 50%; width: 100%; height: 2px; background: var(--line-strong); z-index: 0; }
 .steps li:first-child::before { display: none; }
 .steps li.step-done::before, .steps li.step-now::before { background: var(--orange); }
@@ -474,7 +475,7 @@ tr.gapline td { color: var(--bad); font-size: .85em; padding-top: 0; background:
   .li-a { justify-content: flex-start; }
   .tasks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .task { padding: 10px 12px; } .task-n { font-size: 24px; } .task-l { font-size: 13.5px; } .task-h { display: none; }
-  .steps { padding: 10px 8px; } .steps li { min-width: 62px; font-size: 11px; } .step-n { width: 24px; height: 24px; font-size: 12px; } .steps li::before { top: 11px; }
+  .steps { padding: 10px 8px; } .steps li { min-width: 80px; font-size: 11px; } .step-n { width: 24px; height: 24px; font-size: 12px; } .steps li::before { top: 11px; }
   .sim-banner { font-size: 0.72rem; padding: 3px 10px; }
   .ans button { padding: 8px 12px; }
   .ans.st5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ans.st5 button:last-child { grid-column: span 2; }

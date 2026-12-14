@@ -154,7 +154,7 @@ async function viewHome() {
     const cp = auditLines(DATA, c).length;
     const fin = (t.status || 'final') === 'final';
     return listRow({ title: t.name, tone: !t.lead_id ? 'todo' : '',
-      badges: [!t.lead_id ? pill('No lead auditor yet', 'warn') : fin ? pill('Finalised', 'ok') : pill('With lead auditor', 'info')],
+      badges: [!t.lead_id ? pill('Lead auditor missing – choose one', 'warn') : fin ? pill('Finalised', 'ok') : pill('With lead auditor', 'info')],
       lines: [t.site || t.lead_name ? [t.site, t.lead_name && 'Lead auditor: ' + t.lead_name].filter(Boolean).join(' · ') : '',
         t.config.markets.map((m) => MARKETS[m].label).join(' · ') + ' — ' + (t.config.plants.length ? t.config.plants.join(', ') : 'general GMP only'),
         `${pts ? (isBeta() ? 'audit points (Beta) · ' : 'audit points · ') : ''}${n.length} ${pts ? 'points' : 'items'} · ${cp} lines to answer · ${t.points_removed} removed · ${t.company_points} company items · saved ${fmtDate(t.updated)}`],
@@ -439,11 +439,16 @@ async function viewTemplate(id) {
   const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
   const siteSel = siteSelect([...(T.sites || []), ...(t.site ? [t.site] : [])], t.site, '—');
   const leads = T.people.filter((p) => p.role === 'lead');
-  const leadSel = h('select', {}, h('option', { value: '' }, leads.length ? 'No lead auditor yet (pick one: he sets the points and creates the audit)' : 'No lead auditor yet (Team page)'),
+  // owner 14 Dec 2026: the lead auditor is mandatory; a new template starts with none chosen (no pre-filled name)
+  const leadErr = h('div', { class: 'err small', id: 'tlead-err', role: 'alert' });
+  const leadSel = h('select', { required: true, 'aria-describedby': 'tlead-err' },
+    h('option', { value: '', disabled: true, selected: !t.lead_id }, leads.length ? 'Choose the lead auditor…' : 'No lead auditor yet: give someone the Lead auditor right (Team page)'),
     leads.map((p) => h('option', { value: p.id, selected: p.id === t.lead_id }, p.name + (p.dept ? ' · ' + p.dept : ''))));
-  siteSel.onchange = leadSel.onchange = () => { dirty = true; };
-  // a template saved without a lead auditor counts as final (all points) but gets no audit: say so (owner 13 Dec flow)
-  const statusText = status === 'final' ? (t.lead_id ? `Finalised by the lead auditor (${t.lead_name})` : 'No lead auditor yet: pick one; he sets the points and finalises (that creates the audit)')
+  leadSel.value = t.lead_id && leads.some((p) => p.id === t.lead_id) ? t.lead_id : '';
+  siteSel.onchange = () => { dirty = true; };
+  leadSel.onchange = () => { dirty = true; if (leadSel.value) { leadSel.removeAttribute('aria-invalid'); leadErr.textContent = ''; } };
+  // an older template without a lead auditor (before 14 Dec): the HoD is asked to choose one
+  const statusText = status === 'final' ? (t.lead_id ? `Finalised by the lead auditor (${t.lead_name})` : 'Lead auditor missing – choose one (Edit template): he sets the points and finalises (that creates the audit)')
     : `With the lead auditor (${t.lead_name}): points being set`;
   const nameErr = h('div', { class: 'err small', id: 'tname-err', role: 'alert' });
   const name = h('input', { type: 'text', value: t.name, placeholder: 'Template name, e.g. "Unit 2 – oral solids, EU + US export"', style: 'width:100%', required: true, 'aria-describedby': 'tname-err',
@@ -456,8 +461,9 @@ async function viewTemplate(id) {
     try {
       if (isLead) { await call('PUT', `/api/templates/${id}/points`, { removed: cfg.removed, company_items: cfg.company_items }); dirty = false; return viewTemplate(id); }
       if (!name.value.trim()) { name.focus(); name.setAttribute('aria-invalid', 'true'); nameErr.textContent = 'Template name required: type a name first.'; throw new Error('Template name required: type a name first.'); } // owner 9 Dec: mandatory
+      if (!leadSel.value) { leadSel.focus(); leadSel.setAttribute('aria-invalid', 'true'); leadErr.textContent = 'Lead auditor required: choose the lead auditor.'; throw new Error('Lead auditor required: choose the lead auditor first.'); } // owner 14 Dec: mandatory
       const { removed, company_items, ...shell } = cfg;
-      const payload = { name: name.value.trim(), config: shell, site: siteSel.value, lead: leadSel.value || null };
+      const payload = { name: name.value.trim(), config: shell, site: siteSel.value, lead: leadSel.value };
       if (!isNew) await call('PUT', '/api/templates/' + id, payload);
       else { const r = await call('POST', '/api/templates', payload); id = String(r.id); history.replaceState(null, '', '#/template/' + id); }
       dirty = false; return viewTemplate(id);
@@ -471,9 +477,9 @@ async function viewTemplate(id) {
     add(settings, isLead ? null : h('h3', {}, 'Template details'),
       isNew ? null : h('div', { style: 'margin-bottom:10px' }, pill(statusText, status === 'final' && t.lead_id ? 'ok' : !t.lead_id ? 'warn' : 'info')),
       shellEdit() ? h('div', { class: 'fieldgrid' }, h('label', { class: 'f wide' }, h('span', {}, 'Template name', req()), name, nameErr),
-        h('label', { class: 'f' }, 'Site / plant', siteSel), h('label', { class: 'f' }, 'Lead auditor (sets the points and finalises)', leadSel))
+        h('label', { class: 'f' }, 'Site / plant', siteSel), h('label', { class: 'f' }, h('span', {}, 'Lead auditor (sets the points and finalises)', req()), leadSel, leadErr))
         : h('dl', { class: 'kv' }, h('dt', {}, 'Template name'), h('dd', { class: 'rtitle' }, t.name), h('dt', {}, 'Site / plant'), h('dd', {}, t.site || ME?.company || '—'),
-          h('dt', {}, 'Lead auditor'), h('dd', {}, t.lead_name || '—')),
+          h('dt', {}, 'Lead auditor'), h('dd', {}, t.lead_name || (isNew ? '—' : pill('Lead auditor missing – choose one', 'warn')))),
       h('div', { class: 'formsec' }), DATA.points ? [h('div', { class: 'step' }, 'Checklist style'), h('div', { class: 'chips' },
         chip('Regulation clauses (Yes / No / N/A per sentence)', cfg.mode === 'clauses', () => { cfg.mode = 'clauses'; changed(); }),
         chip('Audit points (question + evidence; Compliant / Not compliant)' + (isBeta() ? ' – Beta' : ''), cfg.mode === 'points', () => { cfg.mode = 'points'; changed(); })),
@@ -597,14 +603,15 @@ async function viewTemplate(id) {
     const btns = edit ? [save, isLead ? finalise : null] : [canEdit ? editBtn : null, isLead && status === 'with_lead' ? finalise : null, status === 'final' && t.lead_id && !isNew ? reopen : null];
     const n = isNew ? 0 : auditLines(DATA, cfg).length;
     // UI revamp (13 Dec): back link, title with its one-line help, the steps bar; the lead auditor's shell details fold away
-    const at = isNew || !t.lead_id ? 0 : status === 'with_lead' ? 1 : 2;
+    // owner 14 Dec: step 1 "Template finalised" (the HoD's shell), step 2 "Audit points finalised" (the lead finalises)
+    const at = isNew || !t.lead_id ? 0 : 1;
     const shell = isLead ? h('details', { class: 'panel' }, h('summary', {}, h('b', {}, 'Template details (set by the HoD)'), h('span', { class: 'small muted' }, ' · ' + (t.site || ME?.company || ''))), settings) : settings;
     if (isLead) settings.className = '';
     add($app.replaceChildren() || $app, backLink('#/', isLead ? 'My audits' : 'Templates & audits'),
       pageHead(isNew ? 'New template' : edit ? 'Edit template' : 'Template', edit ? (isLead ? 'Regulation text is locked. Remove points (with a reason) and add your own company points, then Finalise template.'
         : 'Set the template shell. The lead auditor you name sees the points, removes or adds points, and finalises the template.')
         : canEdit ? `View only. Click "Edit template" to change the ${isLead ? 'points' : 'shell'}.` : status === 'final' && t.lead_id ? 'Finalised. To change it, re-open it with a reason.' : 'View only.'),
-      stepper(at, at === 2),
+      stepper(at, !!t.lead_id && status === 'final'),
       shell,
       pointsVisible ? h('div', { class: 'sticky' }, h('div', { class: 'row', style: 'justify-content:space-between' }, stat, h('div', { class: 'row' }, msg, btns)),
         h('div', { class: 'row', style: 'margin-top:6px' }, search, cfg.mode === 'points' ? '' : bgT))

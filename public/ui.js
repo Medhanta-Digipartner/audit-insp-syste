@@ -1,6 +1,7 @@
 // Shared screen parts of the UI revamp (owner 13 Dec 2026: "more user friendly and good looking; same functions"):
 // in-page dialogs in place of the browser's confirm / alert / prompt (same texts, same outcomes), the page head, the
-// steps bar (Template → Points → Finalised → Team → Started → Answered → Verified → Closed), task cards and status
+// steps bar (owner 14 Dec: Template finalised → Audit points finalised → Team finalised → Audit started → Auditor points
+// answered → Verifier points verified → Re-verifier verified → Audit closed), task cards and status
 // badges. Front end only: nothing here calls the server. All text goes in via textContent (h()).
 import { h, add } from './app.js';
 
@@ -57,8 +58,9 @@ export function pageHead(title, sub, ...actions) {
 }
 
 // ---------- steps bar ----------
-export const STEPS = ['Template', 'Points', 'Finalised', 'Team', 'Started', 'Answered', 'Verified', 'Closed'];
-// at = index of the current step (0-7); every step before it is done. done = true marks the last step done too (closed).
+// owner 14 Dec 2026: the 8 labels, each a milestone; the current step is the one being worked towards
+export const STEPS = ['Template finalised', 'Audit points finalised', 'Team finalised', 'Audit started', 'Auditor points answered', 'Verifier points verified', 'Re-verifier verified', 'Audit closed'];
+// at = index of the current step (0-7); every step before it is done. done = true marks step "at" done too.
 export function stepper(at, done = false) {
   const ol = stepList(at, done);
   // a narrow screen scrolls the bar: bring the current step into view once it is on the page
@@ -71,11 +73,13 @@ function stepList(at, done) {
     return h('li', { class: 'step-' + st, ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s));
   }));
 }
-// where an audit is, from what the page knows: planned (not started), lines answered / re-verified of the total, status
-export function auditStep({ status, planned, total = 0, answered = 0, reverified = 0, assigned = false }) {
+// where an audit is, from what the page knows: planned (not started: the team is being set), lines answered / verified
+// (verified or re-verified) / re-verified of the total, status. Closed audits: stepper(7, true).
+export function auditStep({ status, planned, total = 0, answered = 0, verified, reverified = 0 }) {
   if (status && status !== 'open') return 7;
-  if (planned) return assigned ? 3 : 3;
-  if (total && reverified >= total) return 6;
+  if (planned) return 2;
+  if (total && reverified >= total) return 7;
+  if (total && (verified ?? reverified) >= total) return 6;
   if (total && answered >= total) return 5;
   return 4;
 }

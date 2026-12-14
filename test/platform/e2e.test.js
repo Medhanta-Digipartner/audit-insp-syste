@@ -41,9 +41,9 @@ test('browser: each role signs in through core and sees its pages; HoD sees no p
   }
   const room = (await P.mdSu`insert into item (kind, code, name, active) values ('equipment', 'EQ-E2E', 'Tablet press E2E', true) returning id::text`)[0].id;
   await C.hod('POST', '/api/team/departments', { name: 'Production' });
-  const tid = (await C.hod('POST', '/api/templates', { name: 'E2E', config: { markets: ['india'], plants: [] } })).j.id;
-  const oid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'One-person E2E' })).j.id;
+  const tid = (await C.hod('POST', '/api/templates', { name: 'E2E', config: { markets: ['india'], plants: [] }, lead: U.lead })).j.id;
   const aid = await leadAudit(C.hod, C.lead, U.lead, tid, 'Internal E2E');
+  const oid = (await C.hod('POST', '/api/audits', { template_id: tid, name: 'One-person E2E' })).j.id;
   const cfg = (await C.ap('GET', '/api/audits/' + aid)).j.config; const k = auditLines(DATA, cfg).find((l) => l.area === 'QS').key;
   assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, dept: 'Production', verifier: U.m2 } } })).status, 200);
   assert.equal((await C.lead('POST', `/api/audits/${aid}/start`, {})).status, 200);

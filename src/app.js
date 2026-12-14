@@ -257,11 +257,11 @@ export function createApp(deps) {
   async function tplShell(b, u, old = {}) {
     const name = str(b.name, 200); if (!name) throw new HttpErr(400, 'Template name required');
     const cfg = cleanConfig({ ...(b.config || {}), removed: old.removed || {}, company_items: old.company_items || [] }); // point edits: the lead's only
-    let lead = null;
-    if (b.lead !== undefined && b.lead !== null && b.lead !== '') {
-      if (old.lead_id && b.lead === old.lead_id) lead = { id: old.lead_id, name: old.lead_name }; // kept as at saving
-      else { const p = (await personCheck([b.lead], 'lead')).get(b.lead); lead = { id: p.id, name: p.name }; }
-    }
+    // owner 14 Dec 2026: the lead auditor is mandatory (a new template and every shell save; an older one without a lead gets one)
+    if (b.lead === undefined || b.lead === null || b.lead === '') throw new HttpErr(400, 'Lead auditor required: choose the lead auditor (he sets the points and finalises).');
+    let lead;
+    if (old.lead_id && b.lead === old.lead_id) lead = { id: old.lead_id, name: old.lead_name }; // kept as at saving
+    else { const p = (await personCheck([b.lead], 'lead')).get(b.lead); lead = { id: p.id, name: p.name }; }
     return { name, cfg, site: u.company, lead };
   }
   // owner 13 Dec 2026 (2nd rule): the internal audit of a finalised template, made by its lead (not started: he assigns the
@@ -739,8 +739,10 @@ export function createApp(deps) {
       // the HoD: name, date and the lead auditor (owner 13 Dec: picking / changing the lead is all he does on the team)
       qaOnly(u, 'Only the HoD can change the audit details.'); if (!open) throw new HttpErr(409, 'This audit is not open.');
       const before = { name: a.name, auditor: a.auditor, audit_date: a.audit_date };
+      // owner 14 Dec 2026: the lead auditor is mandatory: he can be changed, never cleared; an older audit without one gets one first
+      if (b.lead === '' || b.lead === null || (b.lead === undefined && !flow.lead)) throw new HttpErr(400, flow.lead ? 'The audit needs a lead auditor: choose another one instead of none.' : 'Lead auditor missing: choose one.');
       let lead = null;
-      if (b.lead !== undefined && b.lead !== '' && b.lead !== null && b.lead !== flow.lead) { const p = (await personCheck([b.lead], 'audit-lead')).get(b.lead); lead = { id: p.id, name: p.name }; }
+      if (b.lead !== undefined && b.lead !== flow.lead) { const p = (await personCheck([b.lead], 'audit-lead')).get(b.lead); lead = { id: p.id, name: p.name }; }
       const after = { name: str(b.name, 200) || a.name, auditor: lead ? lead.name : a.auditor, audit_date: b.audit_date !== undefined ? str(b.audit_date, 20) : a.audit_date };
       const changed = Object.keys(after).filter((k) => (after[k] || '') !== (before[k] || ''));
       if (!changed.length && !lead) return { ok: true, updated: iso(a.updated) };

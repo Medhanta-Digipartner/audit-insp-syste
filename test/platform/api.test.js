@@ -20,7 +20,7 @@ test.after(() => { P.close(); fs.rmSync(tmp, { recursive: true }); });
 test('no login -> 401; no CSRF header -> 403', async () => {
   assert.equal((await fetch(base + '/api/templates')).status, 401);
   assert.equal((await fetch(base + '/api/templates', { method: 'POST', body: '{}' })).status, 403);
-  const A = await login('a@x.test'); const r = await A('POST', '/api/templates', { name: 'x', config: { markets: ['india'] } });
+  const A = await login('a@x.test'); const r = await A('POST', '/api/templates', { name: 'x', config: { markets: ['india'] }, lead: LEAD_A });
   assert.equal(r.status, 200);
   assert.equal((await people['a@x.test'].go(base + '/api/templates', { method: 'POST', body: '{}' })).status, 403, 'signed in, but no X-Requested-With');
 });

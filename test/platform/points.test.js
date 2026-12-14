@@ -84,7 +84,8 @@ test('points template -> audit: Compliant/Not compliant + grade, Excel', async (
 test('Download PDF of an audit-point audit: points, grade, Beta label when the data is Beta', async () => {
   const { execFileSync: ex } = await import('node:child_process');
   const A = call(HB);
-  const tid = (await (await A('POST', '/api/templates', { name: 'PT2', config: { mode: 'points', markets: ['india'] } })).json()).id;
+  // an older final template (no lead auditor, before 14 Dec), made in the database: the one-person audit needs a final one
+  const tid = Number((await P.auditSu`insert into templates (name, config, data_version, updated_by) values ('PT2', ${P.auditSu.json({ mode: 'points', markets: ['india'], plants: [], audiences: ['manufacturer'], removed: {}, company_items: [] })}, 'v', 'x') returning id`)[0].id);
   const aid = (await (await A('POST', '/api/audits', { template_id: tid, name: 'PDF points' })).json()).id;
   await A('PUT', '/api/audits/' + aid, { answers: { 'P:T0': { a: 'Not compliant', grade: 'major', note: 'no SOP' } } });
   const r = await A('GET', `/api/audits/${aid}/export.pdf`); assert.equal(r.status, 200);

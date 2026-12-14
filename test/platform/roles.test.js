@@ -34,7 +34,7 @@ test('roles, lead auditor blind, three departments, risk-row decisions, closing'
   assert.deepEqual((await H('GET', '/api/team')).j.sites, ['Pune plant']);
   assert.equal((await M1('POST', '/api/team/sites', { name: 'X' })).status, 403);
 
-  const tid = (await H('POST', '/api/templates', { name: 'T', config: { markets: ['india'], plants: [] } })).j.id;
+  const tid = (await H('POST', '/api/templates', { name: 'T', config: { markets: ['india'], plants: [] }, lead: U.lead })).j.id;
   assert.equal((await L('POST', '/api/templates', { name: 'T', config: { markets: ['india'], plants: [] } })).status, 403, 'lead cannot make templates');
   assert.equal((await L('POST', '/api/audits', { template_id: tid, flow: true, lead: U.lead })).status, 403, 'lead cannot create audits');
   assert.equal((await H('POST', '/api/audits', { template_id: tid, flow: true, lead: U.lead })).status, 403, 'owner 13 Dec: the HoD does not create internal audits');
@@ -115,7 +115,7 @@ test('roles, lead auditor blind, three departments, risk-row decisions, closing'
 
 test('attachments: only the answerer adds, lead auditor cannot read, kept on the line', async () => {
   const H = await login('hod'), AP = await login('ap'); await login('lead'); await login('m1'); await login('m2');
-  const tid = (await H('POST', '/api/templates', { name: 'A', config: { markets: ['india'], plants: [] } })).j.id;
+  const tid = (await H('POST', '/api/templates', { name: 'A', config: { markets: ['india'], plants: [] }, lead: U.lead })).j.id;
   const aid = await leadAudit(H, CC.lead, U.lead, tid, 'Files');
   const k = auditLines(DATA, (await H('GET', '/api/audits/' + aid)).j.config).find((l) => l.area === 'QS').key;
   await (await login('lead'))('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } });
@@ -144,8 +144,8 @@ test('connected products: none in round 1 (the panel comes with the Audit Assist
 test('role access (owner 9 Dec, live click-through): templates + create audits = HoD; Team = HoD + lead; menus per role; own work only', async () => {
   const H = await login('hod'), L = await login('lead'), L2 = await login('lead2'), M1 = await login('m1'), M3 = await login('m3'), AP = await login('ap');
   const { ROLE_PAGES, canUse } = await import('../../public/select.js');
-  const tid = (await H('POST', '/api/templates', { name: 'Acc', config: { markets: ['india'], plants: [] } })).j.id;
-  // owner 9 Dec: a lead auditor sees only the templates handed to him (none here)
+  const tid = (await H('POST', '/api/templates', { name: 'Acc', config: { markets: ['india'], plants: [] }, lead: U.lead2 })).j.id;
+  // owner 9 Dec: a lead auditor sees only the templates handed to him (none here: it is lead2's)
   assert.ok(!(await L('GET', '/api/templates')).j.some((x) => x.id === tid)); assert.equal((await L('GET', '/api/templates/' + tid)).status, 404);
   for (const [C, who] of [[M1, 'member'], [L, 'lead'], [AP, 'approver']]) {
     if (who !== 'lead') assert.equal((await C('GET', '/api/templates')).status, 403, who + ' template list');
@@ -186,7 +186,7 @@ test('role access (owner 9 Dec, live click-through): templates + create audits =
 test('deactivated in core: session ends at the next renewal; hidden from Team and pickers, name kept; existing slot may stay', async () => {
   const D = P.as(await P.person('d1', 'member')); U.d1 = P.ids.d1; await P.person('h2', 'qa'); U.h2 = P.ids.h2;
   const H = await login('hod'), L = await login('lead');
-  const tid = (await H('POST', '/api/templates', { name: 'Deact', config: { markets: ['india'], plants: [] } })).j.id;
+  const tid = (await H('POST', '/api/templates', { name: 'Deact', config: { markets: ['india'], plants: [] }, lead: U.lead })).j.id;
   const aid = await leadAudit(H, CC.lead, U.lead, tid, 'Deact 1');
   assert.equal((await L('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.d1, verifier: U.m2 } } })).status, 200);
   assert.equal((await L('POST', `/api/audits/${aid}/start`, {})).status, 200);
@@ -208,9 +208,9 @@ test('deactivated in core: session ends at the next renewal; hidden from Team an
 
 test('template name is mandatory (owner 9 Dec, section 8 item 5)', async () => {
   const H = await login('hod'); const cfg = { markets: ['india'], plants: [] };
-  for (const name of [undefined, '', '   ']) assert.equal((await H('POST', '/api/templates', { name, config: cfg })).status, 400, JSON.stringify(name));
-  const t = await H('POST', '/api/templates', { name: 'Named', config: cfg }); assert.equal(t.status, 200);
-  assert.equal((await H('PUT', '/api/templates/' + t.j.id, { name: ' ', config: cfg })).status, 400);
-  assert.equal((await H('PUT', '/api/templates/' + t.j.id, { name: 'Renamed', config: cfg })).status, 200);
+  for (const name of [undefined, '', '   ']) assert.equal((await H('POST', '/api/templates', { name, config: cfg, lead: U.lead })).status, 400, JSON.stringify(name));
+  const t = await H('POST', '/api/templates', { name: 'Named', config: cfg, lead: U.lead }); assert.equal(t.status, 200);
+  assert.equal((await H('PUT', '/api/templates/' + t.j.id, { name: ' ', config: cfg, lead: U.lead })).status, 400);
+  assert.equal((await H('PUT', '/api/templates/' + t.j.id, { name: 'Renamed', config: cfg, lead: U.lead })).status, 200);
   assert.equal((await H('GET', '/api/templates/' + t.j.id)).j.name, 'Renamed');
 });

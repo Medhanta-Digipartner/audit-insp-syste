@@ -10,7 +10,7 @@ import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLE
   stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
   byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine } from './app.js';
-import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu } from './ui.js'; // UI revamp (owner 13 Dec 2026)
+import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu, req } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
 const SHORT = { 'Partially compliant': 'Partially', 'Conditionally compliant': 'Conditionally', 'Not compliant': 'Not compliant', Compliant: 'Compliant', 'N/A': 'N/A' };
@@ -304,7 +304,7 @@ export async function viewFlowAudit(a) {
   const stat = h('div', { class: 'stat' }); const msg = h('span', { class: 'small muted' });
   // steps bar (UI revamp 13 Dec): where this audit is, from what this person's page knows
   const stepHold = h('div');
-  const stepAt = () => { const s = lineStats(lines, answers); const f = flowStats(lines, answers); return auditStep({ status: a.status, planned: a.planned, total: s.total, answered: s.done, reverified: f.reverified }); };
+  const stepAt = () => { const s = lineStats(lines, answers); const f = flowStats(lines, answers); return auditStep({ status: a.status, planned: a.planned, total: s.total, answered: s.done, verified: f.verified + f.reverified, reverified: f.reverified }); };
   const allLines = auditLines(DATA, cfg); // the area team needs every line of the audit, not only the member's own
   const ctx = (l) => ({ user: ME, open: open(), v: answers[l.key], asg: assigneeOf(flow, l, allLines) });
   const mineNow = (l) => { const c = ctx(l); const st = stateOf(c.v); return ((st === '' || st === 'returned') && !flowCan('answer', c)) || (st === 'answered' && !flowCan('verify', c)) || (st === 'verified' && !flowCan('reverify', c)); };
@@ -571,15 +571,21 @@ export async function viewFlowAudit(a) {
   // owner 13 Dec: the lead of an audit is a lead auditor (Lead auditor right); an older audit led by someone else keeps the
   // name shown until the HoD picks a lead auditor
   const leads = people.filter((p) => (p.role === 'lead' && pickable(p, flow.lead)) || p.id === flow.lead);
-  const fLead = h('select', {}, h('option', { value: '' }, flow.lead ? '—' : a.auditor ? a.auditor + ' (typed)' : '—'), leads.map((p) => h('option', { value: p.id, selected: p.id === flow.lead }, p.name + (p.role === 'lead' ? '' : ' (not a lead auditor: choose one)'))));
+  // owner 14 Dec 2026: the lead auditor is mandatory: the HoD changes him, never sets none; an older audit without one asks for one
+  const fLead = h('select', { required: true, 'aria-describedby': 'alead-err' }, flow.lead ? null : h('option', { value: '', disabled: true, selected: true }, 'Lead auditor missing – choose one' + (a.auditor ? ` (was: ${a.auditor}, typed)` : '')),
+    flow.lead && !leads.some((p) => p.id === flow.lead) ? h('option', { value: flow.lead, selected: true }, (flow.names?.[flow.lead] || a.auditor || 'Lead auditor') + ' (not in the list now: choose another)') : null,
+    leads.map((p) => h('option', { value: p.id, selected: p.id === flow.lead }, p.name + (p.role === 'lead' ? '' : ' (not a lead auditor: choose one)'))));
+  const leadErr = h('div', { class: 'err small', id: 'alead-err', role: 'alert' }, !flow.lead && editable ? 'Lead auditor missing – choose one.' : '');
+  if (!flow.lead) fLead.setAttribute('aria-invalid', 'true');
   const fDate = h('input', { type: 'date', value: a.audit_date || '' });
   for (const f of [fName, fSite, fLead, fDate]) { f.disabled = !editable; f.addEventListener('change', async () => {
-    try { await call('PUT', '/api/audits/' + id, { name: fName.value, site: fSite.value, audit_date: fDate.value, ...(fLead.value ? { lead: fLead.value } : {}) }); msg.textContent = 'Saved ✓'; if (fLead.value) flow.lead = fLead.value; } catch (x) { msg.textContent = 'Not saved: ' + x.message; }
+    if (!fLead.value) { msg.textContent = 'Not saved: Lead auditor missing – choose one first.'; fLead.focus(); return; }
+    try { await call('PUT', '/api/audits/' + id, { name: fName.value, site: fSite.value, audit_date: fDate.value, lead: fLead.value }); msg.textContent = 'Saved ✓'; flow.lead = fLead.value; fLead.removeAttribute('aria-invalid'); leadErr.textContent = ''; } catch (x) { msg.textContent = 'Not saved: ' + x.message; }
   }); }
   const roleName = { qa: 'HoD', lead: 'Lead auditor', member: 'audit team', approver: 'final approver' }[ME.role] || ME.role;
   // UI revamp (13 Dec): the details as a grid with labels above the fields; the facts of the audit as one quiet line with badges
   for (const f of [fName, fSite, fLead, fDate]) f.style.width = '100%';
-  const header = h('div', { class: 'panel' }, h('div', { class: 'fieldgrid' }, h('label', { class: 'f wide' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site / plant', fSite), h('label', { class: 'f' }, 'Lead auditor', fLead), h('label', { class: 'f' }, 'Date', fDate)),
+  const header = h('div', { class: 'panel' }, h('div', { class: 'fieldgrid' }, h('label', { class: 'f wide' }, 'Audit name', fName), h('label', { class: 'f' }, 'Site / plant', fSite), h('label', { class: 'f' }, h('span', {}, 'Lead auditor', req()), fLead, leadErr), h('label', { class: 'f' }, 'Date', fDate)),
     h('div', { class: 'metaline' }, open() ? (a.planned ? pill('NOT STARTED', 'warn') : pill('Started', 'info')) : pill('CLOSED (read-only)', 'muted'),
       mode === 'points' && isBeta() && !a.lead_view ? betaNote() : null,
       h('span', {}, 'Template: ', a.template_name, ' · ', mode === 'points' ? 'audit points · ' : 'regulation clauses · ', cfg.markets.map((m) => MARKETS[m].label).join(' · '),
@@ -600,7 +606,7 @@ export async function viewFlowAudit(a) {
   }
   // the lead auditor (owner 9 Dec, slide 4; 13 Dec: he also starts the audit): header + the assignment only, no point content
   if (a.lead_view) {
-    add($app().replaceChildren() || $app(), backLink('#/', 'My audits'), pageHead('Internal audit – lead auditor', a.name), stepper(a.planned ? 3 : open() ? 4 : 7, !open()), header,
+    add($app().replaceChildren() || $app(), backLink('#/', 'My audits'), pageHead('Internal audit – lead auditor', a.name), stepper(a.planned ? 2 : open() ? 4 : 7, !open()), header,
       h('p', { class: 'notice small' }, 'As lead auditor you assign the auditor, verifier and re-verifier (and their departments) for each area, you can give single points to another person, and you start the audit. Answers, evidence and files are not shown to this role.'),
       canAssign(ME, flow) && open() ? [assignPanel(), pointAssign(), a.planned ? startPanel() : null] : h('p', { class: 'small muted' }, open() ? 'You are not the lead auditor of this audit.' : 'This audit is closed.'));
     return;
@@ -619,7 +625,7 @@ export async function viewFlowAudit(a) {
       pageHead('Internal audit', a.name,
         mode === 'points' ? h('a', { class: 'btn pri', href: '#/assistant/' + id }, 'Audit Assistant') : null,
         h('a', { class: 'btn', href: '#/closing/' + id }, 'Closing readiness')),
-      stepper(auditStep({ status: a.status, planned: a.planned, total: tot, answered: tot - sum('open') - sum('returned'), reverified: sum('reverified') }), !open()),
+      stepper(auditStep({ status: a.status, planned: a.planned, total: tot, answered: tot - sum('open') - sum('returned'), verified: sum('verified') + sum('reverified'), reverified: sum('reverified') }), !open()),
       header,
       h('p', { class: 'notice small' }, a.planned
         ? 'Not started yet: the lead auditor assigns the team and presses Start. As HoD you pick or change the lead auditor (above).'
