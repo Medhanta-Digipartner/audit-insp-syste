@@ -117,7 +117,7 @@ test('internal audit flow end to end', async () => {
   for (const l of lines) all[l.key] = { a: 'Compliant', ...all[l.key], st: 'reverified' };
   await db`update audits set answers = ${db.json(all)} where id = ${aid}`;
   assert.equal((await Q('POST', `/api/audits/${aid}/close`, { comment: 'Approved' })).status, 403, 'HoD: readiness only, even when every point is decided');
-  assert.equal((await AP('POST', `/api/audits/${aid}/close`, { comment: 'Approved' })).status, 409, 'owner 14 Dec: its CAPAs must be accepted in QMS first');
+  assert.equal((await AP('POST', `/api/audits/${aid}/close`, { comment: 'Approved' })).status, 409, 'owner 14 Dec (1.28.61 rule): its CAPAs must be sent to QMS first');
   await P.qmsAccept(AP, aid);
   assert.equal((await AP('POST', `/api/audits/${aid}/close`, { comment: 'Approved' })).status, 200);
   assert.equal((await line(M1, { key: k2, action: 'answer', a: 'Compliant' })).status, 403);

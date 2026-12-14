@@ -138,8 +138,12 @@ label.f > input, label.f > select, label.f > textarea { color: var(--fg); font-w
 .steps li.step-done::before, .steps li.step-now::before { background: var(--orange); }
 .step-n { position: relative; z-index: 1; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; background: #fff; border: 2px solid var(--line-strong); color: var(--muted); }
 .step-done .step-n { background: var(--orange); border-color: var(--orange); color: #fff; }
-.step-now .step-n { background: var(--rust); border-color: var(--rust); color: #fff; box-shadow: 0 0 0 4px var(--brand-soft); }
+/* 1.28.61: the current step is the next milestone, not reached: hollow circle in the accent colour, dashed line into it,
+   a "Next" caption (brand on brand-soft 5.2:1); only done steps are filled (with the tick) */
+.steps li.step-now::before { background: repeating-linear-gradient(90deg, var(--orange) 0 6px, transparent 6px 10px); }
+.step-now .step-n { background: #fff; border-color: var(--brand); color: var(--brand); box-shadow: 0 0 0 4px var(--brand-soft); }
 .step-now { color: var(--rust); font-weight: 700; }
+.step-next { font-size: 11px; font-weight: 700; letter-spacing: .02em; color: var(--brand); background: var(--brand-soft); border-radius: 999px; padding: 1px 8px; }
 .step-done { color: var(--fg); }
 
 /* ---------- task cards (home) ---------- */
@@ -510,3 +514,6 @@ tr.gapline td { color: var(--bad); font-size: .85em; padding-top: 0; background:
 }
 [hidden] { display: none !important; }
 @media (max-width: 700px) { .sopv { display: grid; grid-template-columns: 30px 1fr; row-gap: 6px; } .sopv-s { grid-column: 2; justify-self: start; margin-left: 0; } }
+/* 1.28.61: the next step while CAPAs wait for QMS (CAPA panel + under the disabled Approve / Reject): warn text 7.0:1 on white */
+.capa-why { color: var(--warn); font-weight: 600; margin: 8px 0 0; }
+.capa-info { color: var(--fg); margin: 8px 0 0; }

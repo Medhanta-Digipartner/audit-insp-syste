@@ -60,7 +60,7 @@ export function pageHead(title, sub, ...actions) {
 // ---------- steps bar ----------
 // owner 14 Dec 2026: the 8 labels, each a milestone; the current step is the one being worked towards
 export const STEPS = ['Template finalised', 'Audit points finalised', 'Team finalised', 'Audit started', 'Auditor points answered', 'Verifier points verified', 'Re-verifier verified', 'Audit closed'];
-// at = index of the current step (0-7); every step before it is done. done = true marks step "at" done too.
+// at = index of the current step (0-7) = the next milestone, not reached yet; every step before it is done. done = true marks step "at" done too.
 export function stepper(at, done = false) {
   const ol = stepList(at, done);
   // a narrow screen scrolls the bar: bring the current step into view once it is on the page
@@ -70,7 +70,10 @@ export function stepper(at, done = false) {
 function stepList(at, done) {
   return h('ol', { class: 'steps', 'aria-label': 'Where this audit is' }, STEPS.map((s, i) => {
     const st = i < at || (done && i === at) ? 'done' : i === at ? 'now' : 'todo';
-    return h('li', { class: 'step-' + st, ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s));
+    // 1.28.61 (tester 14 Dec): the current step is the NEXT one, not reached yet: a hollow circle and a "Next" caption
+    // (a filled one read as done, e.g. "Audit closed" while the audit is still open)
+    return h('li', { class: 'step-' + st, ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s),
+      st === 'now' ? h('span', { class: 'step-next' }, 'Next') : null);
   }));
 }
 // where an audit is, from what the page knows: planned (not started: the team is being set), lines answered / verified

@@ -637,15 +637,20 @@ export function createApp(deps) {
   // "Remediation / CAPA"). The final approver sends them (POST /capas): one capa_sends row per CAPA not sent yet (or whose
   // QMS CAPA was cancelled / its plan rejected), published in report.capa_request_v1; QMS files each once as a QCAPA. CLEAR
   // reads QMS's report.capa_v1 by the reference: accepted = QA approved the plan (in_progress, effectiveness_check, closed).
-  // The approver approves or rejects the closure only when every CAPA is accepted; no CAPA = no wait.
+  // Rule change by the owner (1.28.61, 14 Dec 2026, replaces "only when every CAPA is accepted"): the approver approves or
+  // rejects the closure as soon as every CAPA is SENT to QMS; the QMS status is information only. No CAPA = no wait. A
+  // cancelled QMS CAPA can be sent again while the audit is open.
   const CAPA_ACCEPTED = new Set(['in_progress', 'effectiveness_check', 'closed']);
   const CAPA_RANK = { closed: 4, effectiveness_check: 4, in_progress: 4, open: 2, cancelled: 1 };
   const capaLines = (cfg, answers) => auditLines(DATA, cfg).filter((l) => NOT_MET.has(answers[l.key]?.a));
   const clauseRefs = (l) => (l.kind === 'point' ? [...new Set((l.point.clauses || []).map((c) => ITEM.get(c.item)?.ref).filter(Boolean))].join('; ')
     : l.item?.ref || '');
+  // 1.28.61: a QMS CAPA number opens that CAPA in QMS (new tab): https://qms.<PRODUCTS_HOST>/#page=record&kind=capa&number=…
+  // (QMS opens a record by its number from the address); no products host -> no link
+  const capaLink = (n) => (PHOST ? `https://qms.${PHOST}/#page=record&kind=capa&number=${encodeURIComponent(n)}` : '');
   async function capaState(a, db = sql) {
     const lines = capaLines(a.config, a.answers || {}); const linked = !!links?.linked('qms');
-    if (!lines.length) return { items: [], total: 0, accepted: 0, sendable: 0, all_accepted: true, linked, off: '' };
+    if (!lines.length) return { items: [], total: 0, accepted: 0, sent_count: 0, sendable: 0, all_accepted: true, all_sent: true, linked, off: '' };
     const sends = await db`select distinct on (line_key) line_key, ref, attempt, sent_at, sent_by from capa_sends where audit_id = ${a.id} order by line_key, attempt desc`;
     const by = new Map(sends.map((x) => [x.line_key, x]));
     let off = linked ? '' : 'QMS is not connected to CLEAR, so the CAPAs cannot be sent. Ask your administrator.';
@@ -658,14 +663,14 @@ export function createApp(deps) {
       const v = a.answers[l.key]; const s = by.get(l.key); const q = s ? qms.get(s.ref) : null;
       const state = !s ? 'unsent' : off ? 'unknown' : !q ? 'waiting' : CAPA_ACCEPTED.has(q.status) ? 'accepted' : q.status === 'cancelled' ? 'cancelled' : 'open';
       return { key: l.key, area: l.area, title: lineTitle(l), a: v.a, grade: v.grade || '', state, ref: s?.ref || '', sent_at: s ? iso(s.sent_at) : null, sent_by: s?.sent_by || '',
-        qms_number: q?.capa_number || '', qms_status: q?.status_text || '' };
+        qms_number: q?.capa_number || '', qms_status: q?.status_text || '', qms_link: q?.capa_number ? capaLink(q.capa_number) : '' };
     });
-    const accepted = items.filter((i) => i.state === 'accepted').length;
-    return { items, total: items.length, accepted, sendable: off ? 0 : items.filter((i) => i.state === 'unsent' || i.state === 'cancelled').length,
-      all_accepted: accepted === items.length, linked, off };
+    const accepted = items.filter((i) => i.state === 'accepted').length; const sentCount = items.filter((i) => i.state !== 'unsent').length;
+    return { items, total: items.length, accepted, sent_count: sentCount, sendable: off ? 0 : items.filter((i) => i.state === 'unsent' || i.state === 'cancelled').length,
+      all_accepted: accepted === items.length, all_sent: sentCount === items.length, linked, off };
   }
-  const capaBlock = (cs) => (cs.off ? cs.off + ' The audit has CAPAs: approval waits for QMS.'
-    : `${cs.total - cs.accepted} of ${cs.total} CAPAs are not accepted in QMS yet. Send all CAPAs to QMS; QMS QA approves each CAPA plan. Then you can approve or reject the closure.`);
+  const capaBlock = (cs) => `Send all CAPAs to QMS first (${cs.sent_count} of ${cs.total} sent). Then you can approve or reject the closure.`
+    + (cs.off ? ' ' + cs.off : '');
 
   // One internal-audit route. ctx: { db (sql or the transaction holding the audit row lock), m, sub, subId, tail, a, u, b, url }.
   // Returns a JSON body (200) or a function(res) that writes the reply.
@@ -920,8 +925,9 @@ export function createApp(deps) {
     }
     if (sub === '/close') { // final approval (slide 8; lead 10 Dec): ONLY the final approver; approve needs every point decided
       if (!canClose(u)) throw new HttpErr(403, 'Only the final approver can approve and close the audit.'); if (!open) throw new HttpErr(409, 'This audit is not open.');
-      // owner 14 Dec 2026: approve AND reject only when every CAPA of the audit is accepted in QMS (none = no wait)
-      const capaGate = async () => { const cs = await capaState(a, db); if (!cs.all_accepted) throw new HttpErr(409, capaBlock(cs)); };
+      // owner 14 Dec 2026, rule changed by the owner in 1.28.61: approve AND reject once every CAPA of the audit is SENT to
+      // QMS (none = no wait); QMS filing / QA acceptance is not waited for
+      const capaGate = async () => { const cs = await capaState(a, db); if (!cs.all_sent) throw new HttpErr(409, capaBlock(cs)); };
       const comment = str(b.comment, 2000) || str(b.reason, 2000);
       if (b.decision === 'reject') {
         if (!comment) throw new HttpErr(400, 'Write why the closure is rejected.');

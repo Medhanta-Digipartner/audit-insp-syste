@@ -691,7 +691,21 @@ function gapBox(gaps) {
     gaps.map((x) => h('div', {}, (AREA_NAMES[x.area] || x.area) + ': ', gapText({ verify: { length: x.verify }, reverify: { length: x.reverify } }))));
 }
 const gapCounts = (g) => g.map((x) => ({ area: x.area, verify: x.verify.length, reverify: x.reverify.length }));
-export async function viewClosing(id) {
+// 1.28.61 (tester 14 Dec): while a CAPA waits for QMS (sent, or filed and not accepted yet) the page checks QMS again by
+// itself every 20 s and redraws only when something changed. One timer for the whole app: a new draw clears it; leaving the
+// page (another address) or all CAPAs accepted stops it.
+const CAPA_RECHECK_MS = 20_000;
+let capaTimer = null, capaGen = 0; // capaGen: the newest draw; an older draw's check stops itself
+const capaSig = (cs) => JSON.stringify((cs?.items || []).map((i) => [i.key, i.state, i.qms_number, i.qms_status]).concat([cs?.off || '']));
+const capaPending = (cs) => !!cs && !cs.off && (cs.items || []).some((i) => i.state === 'waiting' || i.state === 'open');
+// the one-line next step while sent CAPAs are in QMS (information only since the owner's rule change, 1.28.61)
+function capaNext(cs) {
+  const waiting = cs.items.filter((i) => i.state === 'waiting').length;
+  return (waiting ? `QMS files ${waiting === 1 ? 'the sent CAPA' : `the ${waiting} sent CAPAs`} within about a minute. ` : '')
+    + `Next, in QMS: the CAPA owner fills the plan and QA approves it (now ${cs.accepted} of ${cs.total} accepted). This status is for information; it does not hold the closure.`;
+}
+export async function viewClosing(id, keep = {}) {
+  clearTimeout(capaTimer); capaTimer = null; const gen = ++capaGen;
   const [a, c] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/closing`)]);
   // owner 14 Dec 2026: the audit's CAPAs and their QMS status (not for the HoD while the audit is open)
   const cs = c.hod_view ? null : await call('GET', `/api/audits/${id}/capas`).catch(() => null);
@@ -716,17 +730,23 @@ export async function viewClosing(id) {
     riskView({ risks: x.risks }, [['Verifier', x.ver?.rd], ['Re-verifier', x.rev?.rd]]) || h('div', { class: 'small muted' }, 'No risk rows.'),
     sign(x.ver, 'Verifier'), sign(x.rev, 'Re-verifier')));
   const err = h('span', { class: 'err small' }); const comment = h('input', { type: 'text', class: 'note', placeholder: 'Comment (optional to approve, required to reject)', style: 'width:100%' });
+  if (keep.comment) comment.value = keep.comment;
   const act = async (decision) => { err.textContent = ''; try { await call('POST', `/api/audits/${id}/close`, { decision, comment: comment.value }); viewClosing(id); } catch (x) { err.textContent = x.message; } };
   const mayAct = canClose(ME) && a.status === 'open';
-  const capaOk = !!cs?.all_accepted;
+  // rule change by the owner (1.28.61): approve / reject once every CAPA is SENT to QMS (was: accepted in QMS)
+  const capaOk = !!cs?.all_sent;
   const approve = mayAct ? h('div', { class: 'panel startbox' }, h('h3', {}, 'Final approval'),
     h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified).' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). Approval is possible when every point is decided.`),
-    h('p', { class: 'small ' + (capaOk ? 'ok' : 'err') }, !cs ? 'The CAPA status could not be read: reload the page.' : !cs.total ? 'No CAPAs: you can approve or reject directly.'
-      : capaOk ? `Every CAPA (${cs.total}) is accepted in QMS. You can approve or reject.`
-      : `Approve and Reject open when every CAPA is accepted in QMS: ${cs.accepted} of ${cs.total} accepted. Send all CAPAs to QMS below; QMS QA approves each CAPA plan.`),
+    !cs ? h('p', { class: 'small err' }, 'The CAPA status could not be read: reload the page.')
+      : !cs.total ? h('p', { class: 'small ok' }, 'No CAPAs: you can approve or reject directly.')
+      : capaOk ? h('p', { class: 'small ok' }, cs.all_accepted ? `Every CAPA (${cs.total}) is accepted in QMS. You can approve or reject.`
+        : `All ${cs.total} CAPAs are sent to QMS (${cs.accepted} of ${cs.total} accepted there so far). You can approve or reject.`) : null,
     h('label', { class: 'f' }, 'Comment', comment),
     h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn pri', disabled: !c.ready || !capaOk, onclick: () => act('approve') }, 'Approve and close'),
-      h('button', { class: 'btn danger', disabled: !capaOk, onclick: () => act('reject') }, 'Reject'), err)) : null;
+      h('button', { class: 'btn danger', disabled: !capaOk, onclick: () => act('reject') }, 'Reject'), err),
+    // 1.28.61: why the buttons are disabled, right under them: the next step and the count
+    cs && cs.total && !capaOk ? h('p', { class: 'small capa-why' }, `Send all CAPAs to QMS first (${cs.sent_count} of ${cs.total} sent): the button is in "CAPAs to QMS" above.`
+      + (cs.off ? ' ' + cs.off : '')) : null) : null;
   add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
     pageHead('Closing summary: ' + a.name, null, h('button', { class: 'btn noprint', onclick: () => window.print() }, 'Print')),
     stepper(auditStep({ status: a.status, planned: false, total: c.total, answered: c.total - (c.counts['Not answered'] || 0), reverified: c.decided }), a.status !== 'open'),
@@ -736,12 +756,27 @@ export async function viewClosing(id) {
     capaPanel(id, a, c, cs),
     approve,
     h('h2', {}, 'Points not compliant', h('span', { class: 'count', style: 'margin-left:8px' }, String(c.not_met.length))), c.not_met.length ? items : h('p', { class: 'small muted' }, 'Every answered point is Compliant or N/A.'));
+  if (gen === capaGen && a.status === 'open' && capaPending(cs)) {
+    const here = location.hash; const sig = capaSig(cs);
+    const tick = async () => {
+      capaTimer = null;
+      if (gen !== capaGen || location.hash !== here) return; // drawn again, or left the page: stop
+      if (document.hidden) { capaTimer = setTimeout(tick, CAPA_RECHECK_MS); return; }
+      const n = await call('GET', `/api/audits/${id}/capas`).catch(() => null);
+      if (gen !== capaGen || location.hash !== here) return; // drawn again, or left the page meanwhile
+      if (n && capaSig(n) !== sig) return viewClosing(id, { comment: comment.value }); // redraw (keeps the typed comment)
+      if (n) { const t = $app().querySelector('.capa-checked'); if (t) t.textContent = `QMS checked at ${new Date().toLocaleTimeString()}; checked again every 20 seconds.`; }
+      capaTimer = setTimeout(tick, CAPA_RECHECK_MS);
+    };
+    capaTimer = setTimeout(tick, CAPA_RECHECK_MS);
+  }
 }
 
 // ---------- CAPAs to QMS (owner 14 Dec 2026) ----------
 // Every point not met (Not / Partially / Conditionally compliant) is one CAPA. The final approver sends them all to QMS with
 // one button (only the ones not sent yet, or whose QMS CAPA was cancelled); QMS files each as a QMS CAPA and its QA approves
-// the plan. The status is read from QMS each time the page opens (read only).
+// the plan. The status is read from QMS each time the page opens (read only) and every 20 s while one waits (1.28.61).
+// Rule change by the owner (1.28.61): the closure waits only until every CAPA is sent; the QMS status is information.
 const CAPA_STATE = { unsent: ['Not sent', 'muted'], waiting: ['Sent: waiting for QMS to file it', 'info'], open: ['In QMS: waiting for QA approval', 'warn'],
   accepted: ['Accepted in QMS', 'ok'], cancelled: ['Cancelled in QMS: send again', 'bad'], unknown: ['QMS status not available', 'muted'] };
 function capaPanel(id, a, c, cs) {
@@ -754,21 +789,22 @@ function capaPanel(id, a, c, cs) {
     catch (x) { msg.replaceChildren(h('span', { class: 'err' }, x.message)); btn.disabled = false; } };
   const can = canClose(ME) && a.status === 'open';
   const btn = can ? h('button', { class: 'btn pri', disabled: !c.ready || !cs.sendable, onclick: (e) => send(e.currentTarget) }, 'Send all CAPAs to QMS') : null;
-  const why = !can ? null : !c.ready ? 'The CAPAs go to QMS when every point is decided (re-verified).' : cs.off ? cs.off
-    : cs.sendable ? `${cs.sendable} CAPA${cs.sendable === 1 ? '' : 's'} to send. QMS files each one as a QMS CAPA within about a minute; its QA then approves the plan.`
-    : cs.all_accepted ? 'Every CAPA is accepted in QMS.' : 'All CAPAs are sent. Waiting for QMS: open this page again to see the new status.';
+  const why = can && !c.ready ? 'The CAPAs go to QMS when every point is decided (re-verified).' : can && cs.off ? cs.off
+    : can && cs.sendable ? `${cs.sendable} CAPA${cs.sendable === 1 ? '' : 's'} to send. QMS files each one as a QMS CAPA within about a minute; its QA then approves the plan. Once all are sent you can approve or reject the closure.`
+    : cs.all_accepted ? (can ? 'Every CAPA is accepted in QMS.' : null) : capaPending(cs) ? capaNext(cs) : null;
   const t = h('table', { class: 'asg' }, h('tr', {}, ['Point', 'Finding', 'Reference', 'QMS CAPA', 'Status'].map((x) => h('th', {}, x))));
   for (const i of cs.items) {
     const [lbl, tone] = CAPA_STATE[i.state] || [i.state, 'muted'];
     t.append(h('tr', {}, h('td', { 'data-label': 'Point' }, h('div', { class: 'small' }, i.title), h('div', { class: 'small muted' }, AREA_NAMES[i.area] || i.area)),
       h('td', { 'data-label': 'Finding' }, h('span', { class: 'sbadge s-' + STATUS_CLS(i.a) }, i.a), i.grade ? h('div', { class: 'small muted' }, 'Grade: ' + i.grade) : null),
       h('td', { 'data-label': 'Reference', class: 'small' }, i.ref || '–', i.sent_at ? h('div', { class: 'small muted' }, `${i.sent_by}, ${fmtDate(i.sent_at)}`) : null),
-      h('td', { 'data-label': 'QMS CAPA' }, i.qms_number || '–'),
+      h('td', { 'data-label': 'QMS CAPA' }, i.qms_number && i.qms_link ? h('a', { href: i.qms_link, target: '_blank', rel: 'noopener', title: 'Open ' + i.qms_number + ' in QMS (new tab)' }, i.qms_number, ' ↗') : i.qms_number || '–'),
       h('td', { 'data-label': 'Status' }, pill(lbl, tone), i.qms_status && i.state !== 'accepted' ? h('div', { class: 'small muted' }, i.qms_status) : null)));
   }
   return h('div', { class: 'panel' }, head, cs.off && !can ? h('p', { class: 'err small' }, cs.off) : null, h('div', { class: 'tbl' }, t),
     can ? h('div', { class: 'row', style: 'margin-top:10px' }, btn, h('button', { class: 'btn', onclick: () => viewClosing(id) }, 'Check QMS again'), msg) : null,
-    why ? h('p', { class: 'small ' + (cs.off ? 'err' : 'muted') }, why) : null);
+    why ? h('p', { class: 'small ' + (cs.off ? 'err' : capaPending(cs) ? 'capa-info' : 'muted') }, why) : null,
+    capaPending(cs) && a.status === 'open' ? h('p', { class: 'small muted capa-checked' }, `QMS checked at ${new Date().toLocaleTimeString()}; checked again every 20 seconds.`) : null);
 }
 
 // ---------- team page (platform) ----------

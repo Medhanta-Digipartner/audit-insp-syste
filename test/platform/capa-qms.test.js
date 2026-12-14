@@ -2,6 +2,8 @@
 // (stand-in: qms.sql qcapa / report.capa_v1); approve and reject open only when every CAPA is accepted in QMS. Tests:
 // idempotent send, server gate on approve / reject (close), status read from QMS, re-send of a cancelled CAPA, the
 // published view report.capa_request_v1, who may send / read, no CAPA = no wait, QMS link cut.
+// Rule change by the owner (1.28.61): approve / reject open once every CAPA is SENT to QMS (was: accepted in QMS); the
+// QMS status stays as information.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,6 +12,7 @@ import { startPlatform, sqlstate, SU, APP } from './harness.js';
 import postgres from 'postgres';
 const { auditLines } = await import('../../public/select.js');
 const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
+process.env.AUDIT_PRODUCTS_HOST = 'plant.example.test'; // 1.28.61: the QMS CAPA link is built from the products host
 const P = await startPlatform('cq-'); const db = P.auditSu; const qms = P.qmsSu;
 const U = {}; const C = {};
 for (const [k, role] of [['hod', 'qa'], ['lead', 'lead'], ['m1', 'member'], ['m2', 'member'], ['m3', 'member'], ['ap', 'approver'], ['vw', 'viewer']]) {
@@ -49,13 +52,16 @@ test('send all CAPAs: idempotent, published for QMS, status read back, server ga
   // read: the two CAPAs, nothing sent; approve and reject both refused (409), with the plain reason
   let cs = (await C.ap('GET', `/api/audits/${aid}/capas`)).j;
   assert.equal(cs.total, 2); assert.equal(cs.sendable, 2); assert.equal(cs.all_accepted, false); assert.deepEqual(cs.items.map((i) => i.state), ['unsent', 'unsent']);
-  r = await C.ap('POST', `/api/audits/${aid}/close`, { comment: 'ok' }); assert.equal(r.status, 409); assert.match(r.j.error, /2 of 2 CAPAs are not accepted in QMS/);
+  r = await C.ap('POST', `/api/audits/${aid}/close`, { comment: 'ok' }); assert.equal(r.status, 409); assert.match(r.j.error, /Send all CAPAs to QMS first \(0 of 2 sent\)/);
+  assert.equal(cs.sent_count, 0); assert.equal(cs.all_sent, false);
   r = await C.ap('POST', `/api/audits/${aid}/close`, { decision: 'reject', comment: 'no' }); assert.equal(r.status, 409, 'reject waits too');
   // who may send: only the final approver
   for (const k of ['hod', 'lead', 'm1', 'vw']) assert.ok([403, 404].includes((await C[k]('POST', `/api/audits/${aid}/capas`, {})).status), k);
   // send: two rows, references CLEAR-<audit>-<n>; a second click sends nothing
   r = await C.ap('POST', `/api/audits/${aid}/capas`, {}); assert.equal(r.status, 200); assert.equal(r.j.sent, 2);
   assert.deepEqual(r.j.items.map((i) => i.state), ['waiting', 'waiting']);
+  assert.deepEqual(r.j.items.map((i) => i.qms_link), ['', ''], 'no QMS number yet: no link');
+  assert.equal(r.j.sent_count, 2); assert.equal(r.j.all_sent, true); assert.equal(r.j.all_accepted, false);
   r = await C.ap('POST', `/api/audits/${aid}/capas`, {}); assert.equal(r.status, 200); assert.equal(r.j.sent, 0, 'idempotent');
   const sends = await db`select * from capa_sends where audit_id = ${aid} order by id`;
   assert.equal(sends.length, 2); assert.deepEqual(sends.map((s) => s.ref), [`CLEAR-${aid}-1`, `CLEAR-${aid}-2`]);
@@ -75,9 +81,12 @@ test('send all CAPAs: idempotent, published for QMS, status read back, server ga
   cs = (await C.ap('GET', `/api/audits/${aid}/capas`)).j;
   const byRef = (ref) => cs.items.find((i) => i.ref === ref);
   assert.equal(byRef(sends[0].ref).qms_number, 'QCAPA-2026-0101'); assert.equal(byRef(sends[1].ref).qms_number, 'QCAPA-2026-0102');
+  // 1.28.61: each QMS CAPA number links to that CAPA in QMS (products host from config); not filed yet = no link
+  assert.equal(byRef(sends[0].ref).qms_link, 'https://qms.plant.example.test/#page=record&kind=capa&number=QCAPA-2026-0101');
   assert.deepEqual(cs.items.map((i) => i.state), ['open', 'open']);
   assert.equal(cs.items.find((i) => i.ref === sends[0].ref).qms_status, 'Waiting for QA approval of the plan');
-  assert.equal((await C.ap('POST', `/api/audits/${aid}/close`, { comment: 'ok' })).status, 409);
+  // all sent, none accepted yet: reject works now (the audit stays open); approve too (below, after the re-send check)
+  assert.equal((await C.ap('POST', `/api/audits/${aid}/close`, { decision: 'reject', comment: 'Before QMS accepts' })).status, 200);
   // QA approves one plan; the other is rejected (cancelled) -> a click sends only that one again, with a new reference
   await qms`update qcapa set status = 'in_progress', status_text = 'Being implemented' where capa_number = 'QCAPA-2026-0101'`;
   await qms`update qcapa set status = 'cancelled', status_text = 'Rejected' where capa_number = 'QCAPA-2026-0102'`;
@@ -85,37 +94,37 @@ test('send all CAPAs: idempotent, published for QMS, status read back, server ga
   r = await C.ap('POST', `/api/audits/${aid}/capas`, {}); assert.equal(r.j.sent, 1);
   const again = (await db`select * from capa_sends where audit_id = ${aid} order by id`).at(-1);
   assert.equal(again.ref, `CLEAR-${aid}-3`); assert.equal(again.attempt, 2); assert.equal(again.line_key, sends[1].line_key);
-  assert.equal((await C.ap('POST', `/api/audits/${aid}/close`, { comment: 'ok' })).status, 409);
-  await qms`insert into qcapa (capa_number, status, status_text, source_ref) values ('QCAPA-2026-0103', 'closed', 'Closed', ${again.ref})`;
-  cs = (await C.ap('GET', `/api/audits/${aid}/capas`)).j; assert.equal(cs.all_accepted, true); assert.equal(cs.sendable, 0);
-  // now reject and approve work; the closed audit's CAPAs stay readable (HoD after closing, viewer) but nothing more is sent
-  assert.equal((await C.ap('POST', `/api/audits/${aid}/close`, { decision: 'reject', comment: 'One more look' })).status, 200);
+  // sent again, not filed yet: all sent -> approve works without waiting for QMS; the closed audit's CAPAs stay
+  // readable (HoD after closing, viewer) with their live QMS status, but nothing more is sent
+  cs = (await C.ap('GET', `/api/audits/${aid}/capas`)).j; assert.equal(cs.all_sent, true); assert.equal(cs.all_accepted, false); assert.equal(cs.sendable, 0);
   assert.equal((await C.ap('POST', `/api/audits/${aid}/close`, { comment: 'Approved' })).status, 200);
   assert.equal((await C.hod('GET', '/api/audits/' + aid)).j.status, 'closed');
+  await qms`insert into qcapa (capa_number, status, status_text, source_ref) values ('QCAPA-2026-0103', 'closed', 'Closed', ${again.ref})`;
   for (const k of ['hod', 'vw', 'ap']) assert.equal((await C[k]('GET', `/api/audits/${aid}/capas`)).j.all_accepted, true, k);
   assert.equal((await C.ap('POST', `/api/audits/${aid}/capas`, {})).status, 409, 'closed');
 });
 
-test('who reads the CAPA list; no CAPA = approve directly; QMS link cut = approval waits', async () => {
+test('who reads the CAPA list; no CAPA = approve directly; QMS link cut: sent CAPAs do not hold the closure', async () => {
   const { aid, lines } = await decidedAudit('CAPA audit 2');
   // the HoD while open, the lead and the audit team do not see it
   assert.equal((await C.hod('GET', `/api/audits/${aid}/capas`)).status, 403);
   assert.equal((await C.lead('GET', `/api/audits/${aid}/capas`)).status, 403);
   assert.equal((await C.m1('GET', `/api/audits/${aid}/capas`)).status, 403);
   await finish(aid, lines);
-  // QMS link cut: the list says so, sending and approval are refused with "Connection to QMS is off"
+  // QMS link cut: the list says so; a CAPA already sent does not hold the closure (rule change 1.28.61)
   await qms`select platform.set_link('audit_app', array['capa_v1'], false, 'CC-CUT', 'test cut')`;
   try {
     let r = await C.ap('POST', `/api/audits/${aid}/capas`, {}); assert.equal(r.status, 200, 'nothing sent yet: no QMS read needed'); assert.equal(r.j.sent, 1);
     const cs = (await C.ap('GET', `/api/audits/${aid}/capas`)).j; assert.match(cs.off, /Connection to QMS is off/); assert.equal(cs.items[0].state, 'unknown');
-    r = await C.ap('POST', `/api/audits/${aid}/close`, { comment: 'ok' }); assert.equal(r.status, 409); assert.match(r.j.error, /Connection to QMS is off/);
+    assert.equal(cs.all_sent, true);
+    r = await C.ap('POST', `/api/audits/${aid}/close`, { decision: 'reject', comment: 'QMS off' }); assert.equal(r.status, 200, 'sent: the QMS link does not hold it');
   } finally { await qms`select platform.set_link('audit_app', array['capa_v1'], true, 'CC-ON', 'test back on')`; }
   const ref = (await db`select ref from capa_sends where audit_id = ${aid}`)[0].ref;
   await qms`insert into qcapa (capa_number, status, status_text, source_ref) values ('QCAPA-2026-0201', 'effectiveness_check', 'Waiting', ${ref})`;
   assert.equal((await C.ap('POST', `/api/audits/${aid}/close`, { comment: 'ok' })).status, 200);
   // an audit with no CAPA (every point Compliant): approve works directly, no QMS read
   const b = await decidedAudit('CAPA audit 3', false); await finish(b.aid, b.lines);
-  const cs = (await C.ap('GET', `/api/audits/${b.aid}/capas`)).j; assert.equal(cs.total, 0); assert.equal(cs.all_accepted, true);
+  const cs = (await C.ap('GET', `/api/audits/${b.aid}/capas`)).j; assert.equal(cs.total, 0); assert.equal(cs.all_accepted, true); assert.equal(cs.all_sent, true);
   assert.equal((await C.ap('POST', `/api/audits/${b.aid}/capas`, {})).j.sent, 0);
   assert.equal((await C.ap('POST', `/api/audits/${b.aid}/close`, { comment: 'All compliant' })).status, 200);
 });
