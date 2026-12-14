@@ -70,20 +70,20 @@ function riskBlock(v, ctx) {
     sug.now?.length ? h('div', { class: 'small' }, h('b', {}, 'Do now (contain):'), h('ul', {}, sug.now.map((x) => h('li', {}, x)))) : null)]));
   showSug();
   const msg = h('div', { class: 'small' });
-  const btn = ME.risk ? h('button', { type: 'button', class: 'btn sm', onclick: async () => {
+  const btn = ME.risk ? h('button', { type: 'button', class: 'btn sm aibtn', onclick: async () => {
     const f = ctx.form(); msg.className = 'small'; msg.textContent = '';
     if (!NOT_MET.has(f.a)) { msg.textContent = 'Choose Not / Partially / Conditionally compliant first.'; return; }
     if ((f.note + ' ' + f.ev).trim().length < 20) { msg.className = 'small err'; msg.textContent = 'First write the observation (at least a sentence): the suggestion is built from it.'; return; }
     if (read().length && !(await askConfirm('Replace the rows typed here with the AI suggestion?', { ok: 'Replace' }))) return;
     btn.disabled = true; const t0 = Date.now();
-    const tick = () => { msg.textContent = `Working on the suggestion… this can take a few minutes (${Math.round((Date.now() - t0) / 1000)} s). You can keep filling the form.`; };
+    const tick = () => { msg.className = 'small aiload'; msg.setAttribute('role', 'status'); msg.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), `Working on the suggestion… this can take a few minutes (${Math.round((Date.now() - t0) / 1000)} s). You can keep filling the form.`); };
     try {
       let r = await call('POST', `/api/audits/${ctx.id}/risk`, { key: ctx.key, ...f }); const j = r.job; tick();
       while (r.status === 'running') { await new Promise((ok) => setTimeout(ok, 5000)); tick(); r = await call('GET', '/api/risk/' + j); }
       if (r.status !== 'ok') { msg.className = 'small err'; msg.textContent = r.message || 'No suggestion could be made.'; return; }
       job = j; sug = { risks: r.risks, overall: r.overall, now: r.now };
       fill(r.risks.map((x, i) => ({ ...x, si: i }))); showSug();
-      msg.textContent = 'Suggestion filled in below. Check each row and criticality, change what is wrong, then submit the answer.';
+      msg.className = 'small'; msg.textContent = 'Suggestion filled in below. Check each row and criticality, change what is wrong, then submit the answer.';
     } catch (x) { msg.className = 'small err'; msg.textContent = x.message; } finally { btn.disabled = false; }
   } }, 'Suggest risks and fixes (AI)') : null;
   const el = h('div', { class: 'riskbox' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('b', {}, 'Risk assessment'), btn), msg, scen,
@@ -111,21 +111,27 @@ function riskView(v, dec = []) {
 // The suggestion fills the compliance choice only when the auditor clicks "Use this suggestion"; it is never set by itself.
 const SOP_SUGGEST = { COVERED: 'Compliant', GAP: 'Partially compliant', MISSING: 'Not compliant' };
 const SOP_HEAD = { COVERED: 'Your SOP covers this', GAP: 'Your SOP has a gap', MISSING: 'SOP not found' };
-function sopResult(r, use) {
-  if (r.status !== 'answered') return h('div', { class: 'notice small' }, r.message || 'The SOP finder is not available right now. Please try again later.');
-  const card = (g) => h('div', { class: 'card sopcard' }, h('div', { class: 'small' }, h('b', {}, g.sop), g.title ? ' ' + g.title : '', g.section ? h('span', { class: 'muted' }, ' · section ' + g.section) : ''),
+// UI revamp (owner 14 Dec): a verdict header in a semantic colour (covers = green, gap = amber, not found = red), one card per
+// governing SOP section, a tidy list of the gaps, the suggested-SOP box and the suggestion as a secondary button. Same texts.
+const SOP_TONE = { COVERED: ['ok', '✓'], GAP: ['warn', '!'], MISSING: ['bad', '✕'] };
+export const sopLoading = () => h('div', { class: 'aiload small', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Searching the SOP library… this can take a minute or two.');
+export function sopResult(r, use) {
+  if (r.status !== 'answered') return h('div', { class: 'notice small', role: 'status' }, r.message || 'The SOP finder is not available right now. Please try again later.');
+  const card = (g) => h('div', { class: 'sopcard' }, h('div', { class: 'sopcard-h' }, h('span', { class: 'sopno' }, g.sop), g.title ? h('span', { class: 'soptitle' }, g.title) : '',
+      g.section ? h('span', { class: 'pill pill-muted sopsec' }, 'section ' + g.section) : ''),
     g.says ? h('blockquote', { class: 'small' }, g.says) : '');
-  const sug = SOP_SUGGEST[r.verdict];
+  const sug = SOP_SUGGEST[r.verdict]; const [tone, icon] = SOP_TONE[r.verdict] || ['muted', '?'];
   const searched = r.pool_label || r.label; // which SOP library was searched: "Plant SOPs (QMS)" or the sample pool
   return h('div', { class: 'aibox sopres' }, aiNote(),
-    searched ? h('div', { class: 'small' }, h('span', { class: 'badge info' }, 'Searched: ' + searched)) : '',
-    h('div', { class: 'aisec' }, h('h4', {}, SOP_HEAD[r.verdict] || String(r.verdict || '')), r.summary ? h('p', { class: 'small' }, r.summary) : ''),
-    r.verdict !== 'MISSING' && r.governing?.length ? h('div', { class: 'aisec' }, h('h4', {}, 'Governing SOP sections'), r.governing.map(card)) : '',
+    h('div', { class: 'sopv sopv-' + tone }, h('span', { class: 'sopv-i', 'aria-hidden': 'true' }, icon),
+      h('div', { class: 'sopv-t' }, h('h4', {}, SOP_HEAD[r.verdict] || String(r.verdict || '')), r.summary ? h('p', { class: 'small' }, r.summary) : ''),
+      searched ? h('span', { class: 'badge info sopv-s' }, 'Searched: ' + searched) : ''),
+    r.verdict !== 'MISSING' && r.governing?.length ? h('div', { class: 'aisec' }, h('h4', {}, 'Governing SOP sections'), h('div', { class: 'sopcards' }, r.governing.map(card))) : '',
     r.verdict === 'GAP' && r.missing?.length ? h('div', { class: 'aisec' }, h('h4', {}, 'What the SOP lacks'),
-      h('ul', { class: 'small' }, r.missing.map((m) => h('li', {}, h('b', {}, m.sop), m.title ? ' ' + m.title : '', ': ', m.lacks)))) : '',
-    r.verdict === 'MISSING' && r.suggested_sop?.title ? h('div', { class: 'aisec' }, h('h4', {}, 'Suggested SOP: ' + r.suggested_sop.title),
+      h('ul', { class: 'soplacks small' }, r.missing.map((m) => h('li', {}, h('span', { class: 'sopno' }, m.sop), m.title ? ' ' + m.title : '', ': ', m.lacks)))) : '',
+    r.verdict === 'MISSING' && r.suggested_sop?.title ? h('div', { class: 'aisec sopnew' }, h('h4', {}, 'Suggested SOP: ' + r.suggested_sop.title),
       h('ol', { class: 'small' }, (r.suggested_sop.contents || []).map((c) => h('li', {}, typeof c === 'string' ? c : c.line || '')))) : '',
-    sug ? h('div', { class: 'row' }, h('span', { class: 'small' }, 'Suggested status: ', h('b', {}, sug)),
+    sug ? h('div', { class: 'row sopuse' }, h('span', { class: 'small' }, 'Suggested status: ', h('b', {}, sug)),
       h('button', { class: 'btn sm', type: 'button', onclick: () => use(sug) }, 'Use this suggestion')) : '');
 }
 
@@ -395,15 +401,15 @@ export async function viewFlowAudit(a) {
     } }, stateOf(v) === 'answered' ? 'Update answer' : 'Submit answer');
     // owner 9 Dec (slide 5): the compliance choice sits just above the submit part; the risk table follows a not-met choice
     const sopBox = h('div');
-    const sopBtn = ME.sop && l.kind === 'point' && ME.role !== 'qa' && ME.role !== 'lead' ? h('button', { class: 'btn sm', type: 'button', onclick: async () => {
-      if (note.value.trim().length < 20) { sopBox.replaceChildren(h('div', { class: 'notice small' }, 'Write the observation first (at least one sentence), then pull the SOPs.')); note.focus(); return; }
-      sopBtn.disabled = true; sopBox.replaceChildren(h('p', { class: 'small muted' }, 'Searching the SOP library… this can take a minute or two.'));
+    const sopBtn = ME.sop && l.kind === 'point' && ME.role !== 'qa' && ME.role !== 'lead' ? h('button', { class: 'btn sm aibtn', type: 'button', onclick: async () => {
+      if (note.value.trim().length < 20) { sopBox.replaceChildren(h('div', { class: 'notice small', role: 'status' }, 'Write the observation first (at least one sentence), then pull the SOPs.')); note.focus(); return; }
+      sopBtn.disabled = true; sopBtn.setAttribute('aria-busy', 'true'); sopBox.replaceChildren(sopLoading());
       try {
         let r = await call('POST', `/api/audits/${id}/sop`, { key: l.key, observation: note.value });
         while (r.status === 'running') { const job = r.job; await new Promise((ok) => setTimeout(ok, 3000)); r = await call('GET', '/api/sop/' + job); if (r.status === 'running') r.job = job; }
         sopBox.replaceChildren(sopResult(r, (x) => { cur = x; show(); btns[FLOW_ANSWERS.set.indexOf(x)]?.focus(); }));
-      } catch (x) { sopBox.replaceChildren(h('p', { class: 'err small' }, x.message)); }
-      sopBtn.disabled = false;
+      } catch (x) { sopBox.replaceChildren(h('p', { class: 'err small', role: 'alert' }, x.message)); }
+      sopBtn.disabled = false; sopBtn.removeAttribute('aria-busy');
     } }, 'Pull corresponding SOPs') : null;
     const f = h('div', { class: 'aform' }, d ? autoNote(d, true) : null, h('label', { class: 'f' }, 'Evidence seen', ev), h('label', { class: 'f' }, 'Observation', note),
       sopBtn ? h('div', { class: 'row' }, sopBtn) : null, sopBox, fileList(l.key, true),

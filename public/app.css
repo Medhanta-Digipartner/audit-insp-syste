@@ -353,8 +353,39 @@ table.risktbl.edit td select { width: 100%; }
 .rchip { font-size: 12px; background: #f6f1ed; border: 1px solid var(--line); border-radius: 12px; padding: 1px 8px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .rcard .how { margin: 6px 0; } .rcard .how summary { cursor: pointer; font-size: 13px; color: var(--muted); } .rcard .how ul { margin: 4px 0 4px 18px; padding: 0; }
 .rfoot { margin-top: 16px; } .rfoot summary { cursor: pointer; }
-.sopcard blockquote { margin: 4px 0 0; padding: 4px 10px; border-left: 3px solid var(--line-strong); color: #3b3632; }
-.sopres { margin: 6px 0; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; }
+/* AI buttons and panels on a point (SOP finder, risk suggestion): one look (UI revamp 14 Dec) */
+.btn.aibtn::before { content: '✦'; color: var(--orange); font-size: 12px; }
+.btn.aibtn:disabled::before { content: ''; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--brand); animation: spin .8s linear infinite; }
+.aiload { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin: 4px 0; border: 1px dashed var(--line-strong); border-radius: 10px; background: var(--brand-softer); color: var(--fg); }
+.spin { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--brand-soft); border-top-color: var(--brand); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin, .btn.aibtn:disabled::before { animation-duration: 2.4s; } }
+.sopres { margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; background: #fff; box-shadow: 0 1px 2px rgba(122, 46, 14, .04); }
+.sopres .aidisc { margin-top: 0; }
+.sopv { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid; margin: 8px 0 10px; flex-wrap: wrap; }
+.sopv-i { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 15px; }
+.sopv-t { flex: 1 1 0; min-width: 0; }
+.sopv-t h4 { margin: 3px 0 2px; font-size: 16px; }
+.sopv-t p { margin: 2px 0 0; color: var(--fg); line-height: 1.5; }
+.sopv-s { margin-left: auto; align-self: center; }
+.sopv-ok { background: var(--ok-soft); border-color: var(--ok-line); } .sopv-ok .sopv-i { background: var(--ok); } .sopv-ok h4 { color: var(--ok); }
+.sopv-warn { background: var(--warn-soft); border-color: var(--warn-line); } .sopv-warn .sopv-i { background: var(--part); } .sopv-warn h4 { color: var(--warn); }
+.sopv-bad { background: var(--bad-soft); border-color: var(--bad-line); } .sopv-bad .sopv-i { background: var(--bad); } .sopv-bad h4 { color: var(--bad); }
+.sopv-muted { background: #f6f1ed; border-color: var(--line-strong); } .sopv-muted .sopv-i { background: #625b56; }
+.sopcards { display: grid; gap: 8px; }
+.sopcard { border: 1px solid var(--line); border-left: 4px solid var(--amber); border-radius: 10px; padding: 8px 12px; background: #fffdfb; }
+.sopcard-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.sopno { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 700; color: var(--rust); background: var(--brand-soft); border-radius: 6px; padding: 1px 7px; white-space: nowrap; }
+.soptitle { font-weight: 600; font-size: 14px; }
+.sopsec { margin-left: auto; }
+.sopcard blockquote { margin: 6px 0 0; padding: 4px 10px; border-left: 3px solid var(--line-strong); color: #3b3632; font-style: italic; line-height: 1.5; }
+.soplacks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.soplacks li { position: relative; padding: 7px 10px 7px 30px; border: 1px solid var(--warn-line); border-radius: 8px; background: #fffaf2; line-height: 1.5; }
+.soplacks li::before { content: '!'; position: absolute; left: 9px; top: 8px; width: 15px; height: 15px; border-radius: 50%; background: var(--part); color: #fff; font-size: 11px; font-weight: 800; display: grid; place-items: center; }
+.sopnew { border: 1px dashed var(--line-strong); border-radius: 10px; padding: 8px 12px; background: var(--brand-softer); }
+.sopnew ol { margin: 4px 0 0; padding-left: 20px; line-height: 1.55; }
+.sopuse { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.riskbox > .row b { font-size: 15px; }
 
 /* ---------- assignment ---------- */
 .asgwrap { max-height: 70vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; margin-top: 10px; }
@@ -477,3 +508,4 @@ tr.gapline td { color: var(--bad); font-size: .85em; padding-top: 0; background:
   .asgwrap { max-height: none; border: 0; }
 }
 [hidden] { display: none !important; }
+@media (max-width: 700px) { .sopv { display: grid; grid-template-columns: 30px 1fr; row-gap: 6px; } .sopv-s { grid-column: 2; justify-self: start; margin-left: 0; } }
