@@ -82,6 +82,8 @@ export async function startPlatform(prefix) {
   // round 2: the SOP finder's pool = the QMS documents in force (manifest read qms document_text_v1)
   const qmsSu = su('qms');
   await qmsSu`select platform.set_link('audit_app', array['document_text_v1'], true, 'CC-A3', 'audit reads the QMS documents in force (SOP finder)')`;
+  // owner 14 Dec 2026: the QMS CAPAs filed from the CAPAs CLEAR sent (manifest read qms capa_v1)
+  await qmsSu`select platform.set_link('audit_app', array['capa_v1'], true, 'CC-A4', 'audit reads the QMS CAPAs of its audits')`;
   Object.assign(process.env, { AUDIT_DATABASE_URL: `${APP}/audit`, IDENTITY_DATABASE_URL: `${APP}/identity`, MASTER_DATA_DATABASE_URL: `${APP}/master_data`, QMS_DATABASE_URL: `${APP}/qms`,
     OIDC_ISSUER: core.issuer, OIDC_CLIENT_SECRET: core.secret, OIDC_REDIRECT_URI: 'http://placeholder/cb', COOKIE_SECURE: 'false', SITE_NAME: 'Pune plant' });
   // the redirect URI needs the port: start, then point the client at it
@@ -149,9 +151,18 @@ export async function startPlatform(prefix) {
     await idSu`update employee set active = ${active} where id = ${ids[key]}`;
     const p = core.people.get(prefix + key); if (p) p.active = active;
   }
+  /** The final approver C sends the audit's CAPAs; QMS (stand-in) files each and QA accepts it (status, default in_progress). */
+  let qn = 0;
+  async function qmsAccept(C, aid, status = 'in_progress') {
+    const r = await C('POST', `/api/audits/${aid}/capas`, {}); if (r.status !== 200) throw new Error('send: ' + JSON.stringify(r.j));
+    const refs = (await auditSu`select ref from capa_sends where audit_id = ${aid}`).map((x) => x.ref);
+    for (const ref of refs) await qmsSu`insert into qcapa (capa_number, status, status_text, source_ref) values (${`QCAPA-2026-${String(++qn).padStart(4, '0')}-${prefix}`}, ${status}, 'Being implemented', ${ref})
+      on conflict do nothing`;
+    return refs;
+  }
   async function close() {
     app?.auto?.stopWatcher(); server?.close(); coreSrv.close();
     await idSu.end(); await mdSu.end(); await auditSu.end(); await qmsSu.end();
   }
-  return { base, deps, server, app, idSu, mdSu, auditSu, qmsSu, applied, ids, person, browser, as, grant, setActive, close };
+  return { base, deps, server, app, idSu, mdSu, auditSu, qmsSu, applied, ids, person, browser, as, grant, setActive, qmsAccept, close };
 }

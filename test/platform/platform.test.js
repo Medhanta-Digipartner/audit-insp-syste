@@ -12,7 +12,7 @@ let P, base, deps, idSu, mdSu, auditSu, ids, person, browser, as;
 test.before(async () => {
   P = await startPlatform('');
   ({ base, deps, idSu, mdSu, auditSu, ids, person, browser, as } = P);
-  assert.deepEqual(P.applied, ['0001_init.sql', '0002_withdraw_audits.sql', '0003_roles_flow.sql', '0004_ai_usage.sql', '0005_auto_assistant.sql', '0006_auto_scope.sql'], 'this file runs first on the fresh database');
+  assert.deepEqual(P.applied, ['0001_init.sql', '0002_withdraw_audits.sql', '0003_roles_flow.sql', '0004_ai_usage.sql', '0005_auto_assistant.sql', '0006_auto_scope.sql', '0007_capa_to_qms.sql'], 'this file runs first on the fresh database');
   const { migrate } = await import('../../db/migrate.js');
   assert.deepEqual(await migrate(`${process.env.PGTEST_SU}/audit`, { role: 'audit_owner' }), [], 'second run: up to date');
   for (const [k, login, name, active] of [['ann', 'ann', 'Ann Auditor', true], ['bob', 'bob', 'Bob Auditee', true], ['old', 'old', 'Old Leaver', false]]) {

@@ -693,6 +693,8 @@ function gapBox(gaps) {
 const gapCounts = (g) => g.map((x) => ({ area: x.area, verify: x.verify.length, reverify: x.reverify.length }));
 export async function viewClosing(id) {
   const [a, c] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/closing`)]);
+  // owner 14 Dec 2026: the audit's CAPAs and their QMS status (not for the HoD while the audit is open)
+  const cs = c.hod_view ? null : await call('GET', `/api/audits/${id}/capas`).catch(() => null);
   const sign = (b, w) => (b ? h('div', { class: 'small muted' }, `${w}: ${b.name}, ${fmtDate(b.at)}${b.c ? ' – ' + b.c : ''}`) : null);
   if (c.hod_view) { // HoD, audit open (owner 10 Dec): readiness only; the final approver closes; the results show after closing
     add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
@@ -715,18 +717,58 @@ export async function viewClosing(id) {
     sign(x.ver, 'Verifier'), sign(x.rev, 'Re-verifier')));
   const err = h('span', { class: 'err small' }); const comment = h('input', { type: 'text', class: 'note', placeholder: 'Comment (optional to approve, required to reject)', style: 'width:100%' });
   const act = async (decision) => { err.textContent = ''; try { await call('POST', `/api/audits/${id}/close`, { decision, comment: comment.value }); viewClosing(id); } catch (x) { err.textContent = x.message; } };
-  const approve = canClose(ME) && a.status === 'open' ? h('div', { class: 'panel startbox' }, h('h3', {}, 'Final approval'),
-    h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified). You can approve and close the audit.' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). Approval is possible when every point is decided.`),
+  const mayAct = canClose(ME) && a.status === 'open';
+  const capaOk = !!cs?.all_accepted;
+  const approve = mayAct ? h('div', { class: 'panel startbox' }, h('h3', {}, 'Final approval'),
+    h('p', { class: 'small ' + (c.ready ? 'ok' : 'muted') }, c.ready ? 'Every point is decided (re-verified).' : `${c.total - c.decided} of ${c.total} points are not decided yet (not re-verified). Approval is possible when every point is decided.`),
+    h('p', { class: 'small ' + (capaOk ? 'ok' : 'err') }, !cs ? 'The CAPA status could not be read: reload the page.' : !cs.total ? 'No CAPAs: you can approve or reject directly.'
+      : capaOk ? `Every CAPA (${cs.total}) is accepted in QMS. You can approve or reject.`
+      : `Approve and Reject open when every CAPA is accepted in QMS: ${cs.accepted} of ${cs.total} accepted. Send all CAPAs to QMS below; QMS QA approves each CAPA plan.`),
     h('label', { class: 'f' }, 'Comment', comment),
-    h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn pri', disabled: !c.ready, onclick: () => act('approve') }, 'Approve and close'), h('button', { class: 'btn danger', onclick: () => act('reject') }, 'Reject'), err)) : null;
+    h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn pri', disabled: !c.ready || !capaOk, onclick: () => act('approve') }, 'Approve and close'),
+      h('button', { class: 'btn danger', disabled: !capaOk, onclick: () => act('reject') }, 'Reject'), err)) : null;
   add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
     pageHead('Closing summary: ' + a.name, null, h('button', { class: 'btn noprint', onclick: () => window.print() }, 'Print')),
     stepper(auditStep({ status: a.status, planned: false, total: c.total, answered: c.total - (c.counts['Not answered'] || 0), reverified: c.decided }), a.status !== 'open'),
     gapBox(c.gaps),
     h('p', { class: 'small' }, [siteLine(a.site), a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
     h('div', { class: 'panel' }, h('h3', {}, `Result: ${c.total} points`), chartBars(c.counts, c.total), h('div', { class: 'small muted' }, `Decided (re-verified): ${c.decided} of ${c.total}`)),
+    capaPanel(id, a, c, cs),
     approve,
     h('h2', {}, 'Points not compliant', h('span', { class: 'count', style: 'margin-left:8px' }, String(c.not_met.length))), c.not_met.length ? items : h('p', { class: 'small muted' }, 'Every answered point is Compliant or N/A.'));
+}
+
+// ---------- CAPAs to QMS (owner 14 Dec 2026) ----------
+// Every point not met (Not / Partially / Conditionally compliant) is one CAPA. The final approver sends them all to QMS with
+// one button (only the ones not sent yet, or whose QMS CAPA was cancelled); QMS files each as a QMS CAPA and its QA approves
+// the plan. The status is read from QMS each time the page opens (read only).
+const CAPA_STATE = { unsent: ['Not sent', 'muted'], waiting: ['Sent: waiting for QMS to file it', 'info'], open: ['In QMS: waiting for QA approval', 'warn'],
+  accepted: ['Accepted in QMS', 'ok'], cancelled: ['Cancelled in QMS: send again', 'bad'], unknown: ['QMS status not available', 'muted'] };
+function capaPanel(id, a, c, cs) {
+  if (!cs) return null;
+  const head = h('h3', {}, 'CAPAs to QMS', h('span', { class: 'count', style: 'margin-left:8px' }, String(cs.total)));
+  if (!cs.total) return h('div', { class: 'panel' }, head, h('p', { class: 'small muted' }, 'No CAPAs: every point is Compliant or N/A.'));
+  const msg = h('span', { class: 'small' });
+  const send = async (btn) => { btn.disabled = true; msg.textContent = 'Sending…';
+    try { await call('POST', `/api/audits/${id}/capas`); viewClosing(id); }
+    catch (x) { msg.replaceChildren(h('span', { class: 'err' }, x.message)); btn.disabled = false; } };
+  const can = canClose(ME) && a.status === 'open';
+  const btn = can ? h('button', { class: 'btn pri', disabled: !c.ready || !cs.sendable, onclick: (e) => send(e.currentTarget) }, 'Send all CAPAs to QMS') : null;
+  const why = !can ? null : !c.ready ? 'The CAPAs go to QMS when every point is decided (re-verified).' : cs.off ? cs.off
+    : cs.sendable ? `${cs.sendable} CAPA${cs.sendable === 1 ? '' : 's'} to send. QMS files each one as a QMS CAPA within about a minute; its QA then approves the plan.`
+    : cs.all_accepted ? 'Every CAPA is accepted in QMS.' : 'All CAPAs are sent. Waiting for QMS: open this page again to see the new status.';
+  const t = h('table', { class: 'asg' }, h('tr', {}, ['Point', 'Finding', 'Reference', 'QMS CAPA', 'Status'].map((x) => h('th', {}, x))));
+  for (const i of cs.items) {
+    const [lbl, tone] = CAPA_STATE[i.state] || [i.state, 'muted'];
+    t.append(h('tr', {}, h('td', { 'data-label': 'Point' }, h('div', { class: 'small' }, i.title), h('div', { class: 'small muted' }, AREA_NAMES[i.area] || i.area)),
+      h('td', { 'data-label': 'Finding' }, h('span', { class: 'sbadge s-' + STATUS_CLS(i.a) }, i.a), i.grade ? h('div', { class: 'small muted' }, 'Grade: ' + i.grade) : null),
+      h('td', { 'data-label': 'Reference', class: 'small' }, i.ref || '–', i.sent_at ? h('div', { class: 'small muted' }, `${i.sent_by}, ${fmtDate(i.sent_at)}`) : null),
+      h('td', { 'data-label': 'QMS CAPA' }, i.qms_number || '–'),
+      h('td', { 'data-label': 'Status' }, pill(lbl, tone), i.qms_status && i.state !== 'accepted' ? h('div', { class: 'small muted' }, i.qms_status) : null)));
+  }
+  return h('div', { class: 'panel' }, head, cs.off && !can ? h('p', { class: 'err small' }, cs.off) : null, h('div', { class: 'tbl' }, t),
+    can ? h('div', { class: 'row', style: 'margin-top:10px' }, btn, h('button', { class: 'btn', onclick: () => viewClosing(id) }, 'Check QMS again'), msg) : null,
+    why ? h('p', { class: 'small ' + (cs.off ? 'err' : 'muted') }, why) : null);
 }
 
 // ---------- team page (platform) ----------

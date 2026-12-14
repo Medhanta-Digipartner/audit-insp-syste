@@ -494,10 +494,10 @@ export function createApp(deps) {
 
   // Content = point answers, trail, exports, closing summary, attachments, Audit Assistant reports. The Lead auditor sees
   // none of it. Exports / closing / runs = HoD + final approver; the HoD only after the audit is closed (owner 10 Dec).
-  const FULL_SUBS = new Set(['/export.xlsx', '/export.pdf', '/closing', '/runs', '/auto']);
-  const HOD_OPEN_DENY = new Set(['/trail', '/export.xlsx', '/export.pdf', '/files', '/line', '/risk', '/sop']);
-  const VIEWER_SUBS = new Set(['', '/closing', '/export.xlsx', '/export.pdf', '/runs']);
-  const CONTENT_SUBS = new Set(['/trail', '/export.xlsx', '/export.pdf', '/closing', '/runs', '/files', '/line', '/risk', '/auto', '/sop']);
+  const FULL_SUBS = new Set(['/export.xlsx', '/export.pdf', '/closing', '/runs', '/auto', '/capas']);
+  const HOD_OPEN_DENY = new Set(['/trail', '/export.xlsx', '/export.pdf', '/files', '/line', '/risk', '/sop', '/capas']);
+  const VIEWER_SUBS = new Set(['', '/closing', '/export.xlsx', '/export.pdf', '/runs', '/capas']);
+  const CONTENT_SUBS = new Set(['/trail', '/export.xlsx', '/export.pdf', '/closing', '/runs', '/files', '/line', '/risk', '/auto', '/sop', '/capas']);
   const areaProgress = (lines, answers) => { const o = {};
     for (const l of lines) { const p = o[l.area] ||= { area: l.area, total: 0, open: 0, answered: 0, returned: 0, verified: 0, reverified: 0 }; p.total++; p[stateOf(answers[l.key]) || 'open']++; }
     return Object.values(o); };
@@ -632,6 +632,41 @@ export function createApp(deps) {
     return aiStart('sop', u, at, () => sopFind(sopPayload(pt, question, obs), pc), shape, onDone);
   }
 
+  // ---------- CAPAs to QMS (owner 14 Dec 2026) ----------
+  // A CAPA = a decided point whose answer is Not / Partially / Conditionally compliant, with its risk rows (mitigation =
+  // "Remediation / CAPA"). The final approver sends them (POST /capas): one capa_sends row per CAPA not sent yet (or whose
+  // QMS CAPA was cancelled / its plan rejected), published in report.capa_request_v1; QMS files each once as a QCAPA. CLEAR
+  // reads QMS's report.capa_v1 by the reference: accepted = QA approved the plan (in_progress, effectiveness_check, closed).
+  // The approver approves or rejects the closure only when every CAPA is accepted; no CAPA = no wait.
+  const CAPA_ACCEPTED = new Set(['in_progress', 'effectiveness_check', 'closed']);
+  const CAPA_RANK = { closed: 4, effectiveness_check: 4, in_progress: 4, open: 2, cancelled: 1 };
+  const capaLines = (cfg, answers) => auditLines(DATA, cfg).filter((l) => NOT_MET.has(answers[l.key]?.a));
+  const clauseRefs = (l) => (l.kind === 'point' ? [...new Set((l.point.clauses || []).map((c) => ITEM.get(c.item)?.ref).filter(Boolean))].join('; ')
+    : l.item?.ref || '');
+  async function capaState(a, db = sql) {
+    const lines = capaLines(a.config, a.answers || {}); const linked = !!links?.linked('qms');
+    if (!lines.length) return { items: [], total: 0, accepted: 0, sendable: 0, all_accepted: true, linked, off: '' };
+    const sends = await db`select distinct on (line_key) line_key, ref, attempt, sent_at, sent_by from capa_sends where audit_id = ${a.id} order by line_key, attempt desc`;
+    const by = new Map(sends.map((x) => [x.line_key, x]));
+    let off = linked ? '' : 'QMS is not connected to CLEAR, so the CAPAs cannot be sent. Ask your administrator.';
+    const qms = new Map();
+    if (linked && sends.length) {
+      try { for (const r of await links.capas(sends.map((x) => x.ref))) { const o = qms.get(r.source_ref); if (!o || (CAPA_RANK[r.status] || 0) >= (CAPA_RANK[o.status] || 0)) qms.set(r.source_ref, r); } }
+      catch (e) { if (!(e instanceof ConnectionOff)) throw e; off = e.message; }
+    }
+    const items = lines.map((l) => {
+      const v = a.answers[l.key]; const s = by.get(l.key); const q = s ? qms.get(s.ref) : null;
+      const state = !s ? 'unsent' : off ? 'unknown' : !q ? 'waiting' : CAPA_ACCEPTED.has(q.status) ? 'accepted' : q.status === 'cancelled' ? 'cancelled' : 'open';
+      return { key: l.key, area: l.area, title: lineTitle(l), a: v.a, grade: v.grade || '', state, ref: s?.ref || '', sent_at: s ? iso(s.sent_at) : null, sent_by: s?.sent_by || '',
+        qms_number: q?.capa_number || '', qms_status: q?.status_text || '' };
+    });
+    const accepted = items.filter((i) => i.state === 'accepted').length;
+    return { items, total: items.length, accepted, sendable: off ? 0 : items.filter((i) => i.state === 'unsent' || i.state === 'cancelled').length,
+      all_accepted: accepted === items.length, linked, off };
+  }
+  const capaBlock = (cs) => (cs.off ? cs.off + ' The audit has CAPAs: approval waits for QMS.'
+    : `${cs.total - cs.accepted} of ${cs.total} CAPAs are not accepted in QMS yet. Send all CAPAs to QMS; QMS QA approves each CAPA plan. Then you can approve or reject the closure.`);
+
   // One internal-audit route. ctx: { db (sql or the transaction holding the audit row lock), m, sub, subId, tail, a, u, b, url }.
   // Returns a JSON body (200) or a function(res) that writes the reply.
   async function flowRoute({ db, m, sub, subId, tail, a, u, b, url }) {
@@ -668,6 +703,7 @@ export function createApp(deps) {
         return { ...base, answers, flow, files: u.role === 'viewer' ? [] : await filesOf(a.id), ...(await peopleFor(u, flow)), gaps: await gapsOf(flow), ...(u.role === 'viewer' ? { viewer: true } : {}) };
       }
       if (sub === '/auto') return AUTO.status(a, ownRuns ? u.id : null);
+      if (sub === '/capas') return capaState(a);
       if (sub === '/runs') {
         const one = (r) => ({ id: Number(r.id), started: iso(r.started), finished: iso(r.finished), by: r.by_name, status: r.status, card_set: r.card_set, rule_version: r.rule_version,
           period: `${day(r.period_from)} to ${day(r.period_to)}`, counts: r.counts || {}, drafted: r.drafted, skipped: r.skipped, risk_done: r.risk_done, message: r.message,
@@ -861,15 +897,40 @@ export function createApp(deps) {
       await trail(db, u, a.id, l.key, { answer: 'answered', verify: 'verified', reverify: 're-verified', return: 'sent back' }[act], from, nv.st, detail);
       return { ok: true, v: nv };
     }
+    if (sub === '/capas') { // owner 14 Dec 2026: "Send all CAPAs to QMS", by the final approver; only unsent ones go
+      if (!canClose(u)) throw new HttpErr(403, 'Only the final approver sends the CAPAs to QMS.'); if (!open) throw new HttpErr(409, 'This audit is not open.');
+      const lines = auditLines(DATA, cfg); const notDone = lines.filter((l) => stateOf(answers[l.key]) !== 'reverified').length;
+      if (notDone) throw new HttpErr(400, `${notDone} of ${lines.length} points are not decided yet (not re-verified). The CAPAs go to QMS when every point is decided.`);
+      const cs = await capaState(a, db);
+      if (cs.total && cs.off) throw new HttpErr(503, cs.off);
+      const todo = cs.items.filter((i) => i.state === 'unsent' || i.state === 'cancelled');
+      if (!todo.length) return { ok: true, sent: 0, ...cs };
+      const [{ n: n0 }] = await db`select count(*)::int as n from capa_sends where audit_id = ${a.id}`; let n = n0;
+      const prev = new Map((await db`select line_key, max(attempt)::int as m from capa_sends where audit_id = ${a.id} group by line_key`).map((r) => [r.line_key, r.m]));
+      const url = PHOST ? `https://audit.${PHOST}/#/audit/${a.id}` : '';
+      for (const i of todo) {
+        const l = lineOf(i.key); const v = answers[l.key]; const ref = `CLEAR-${a.id}-${++n}`;
+        const risks = (v.risks || []).map((r) => ({ risk: r.risk || '', level: r.level || '', mitigation: r.mitigation || '' }));
+        await db`insert into capa_sends (audit_id, line_key, attempt, ref, audit_name, site, audit_url, point_title, area, finding, grade, condition, observation, evidence, risks, clauses, sent_by_id, sent_by)
+          values (${a.id}, ${l.key}, ${(prev.get(l.key) || 0) + 1}, ${ref}, ${a.name}, ${a.site || SITE}, ${url}, ${lineTitle(l).slice(0, 2000)}, ${AREA_NAMES[l.area] || l.area || ''}, ${v.a},
+            ${v.grade || ''}, ${v.cond || ''}, ${v.note || ''}, ${v.ev || ''}, ${sql.json(risks)}, ${clauseRefs(l)}, ${u.id}, ${u.name})`;
+        await trail(db, u, a.id, l.key, 'CAPA sent to QMS', '', '', { reference: ref, ...(i.state === 'cancelled' ? { 'sent again': `QMS ${i.qms_number || 'CAPA'} was ${i.qms_status || 'cancelled'}` } : {}) });
+      }
+      return { ok: true, sent: todo.length, ...(await capaState(a, db)) };
+    }
     if (sub === '/close') { // final approval (slide 8; lead 10 Dec): ONLY the final approver; approve needs every point decided
       if (!canClose(u)) throw new HttpErr(403, 'Only the final approver can approve and close the audit.'); if (!open) throw new HttpErr(409, 'This audit is not open.');
+      // owner 14 Dec 2026: approve AND reject only when every CAPA of the audit is accepted in QMS (none = no wait)
+      const capaGate = async () => { const cs = await capaState(a, db); if (!cs.all_accepted) throw new HttpErr(409, capaBlock(cs)); };
       const comment = str(b.comment, 2000) || str(b.reason, 2000);
       if (b.decision === 'reject') {
         if (!comment) throw new HttpErr(400, 'Write why the closure is rejected.');
+        await capaGate();
         await trail(db, u, a.id, '', 'closure rejected', 'open', 'open', { comment }); return { ok: true };
       }
       const lines = auditLines(DATA, cfg); const notDone = lines.filter((l) => stateOf(answers[l.key]) !== 'reverified').length;
       if (notDone) throw new HttpErr(400, `${notDone} of ${lines.length} points are not decided yet (not re-verified). Every point must be decided before closing.`);
+      await capaGate();
       await save({ status: 'closed' }); await trail(db, u, a.id, '', 'audit closed', 'open', 'closed', { 'approved by': u.name, ...(comment ? { comment } : {}) });
       return { ok: true };
     }
@@ -1000,7 +1061,7 @@ export function createApp(deps) {
       });
       return send(res, 200, { id });
     }
-    mm = p.match(/^\/api\/audits\/(\d+)(\/export\.(?:xlsx|pdf)|\/(?:assign|start|line|close|reopen|trail|risk|auto|closing|runs|files|sop)(?:\/\d+)?|\/runs\/\d+\/export\.xlsx)?$/);
+    mm = p.match(/^\/api\/audits\/(\d+)(\/export\.(?:xlsx|pdf)|\/(?:assign|start|line|close|reopen|trail|risk|auto|closing|runs|files|sop|capas)(?:\/\d+)?|\/runs\/\d+\/export\.xlsx)?$/);
     if (mm) {
       const id = +mm[1]; const sub0 = mm[2] || '';
       const [, sub, subId, tail] = /^(\/[a-z.]+|)(?:\/(\d+)(\/export\.xlsx)?)?$/.exec(sub0) || ['', sub0, null, null];

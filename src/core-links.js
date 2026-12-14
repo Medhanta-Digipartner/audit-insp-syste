@@ -1,5 +1,5 @@
 // Reading core (platform PL-07, PL-08): identity's employee_v1 and master_data's room_v1, equipment_v1, product_v1 (and
-// qms document_text_v1 for the SOP finder, round 2),
+// qms document_text_v1 for the SOP finder, round 2; qms capa_v1 for the CAPAs sent to QMS, 14 Dec),
 // ONLY through the report.*_v1 views, with the product's own login on a second connection pool per provider.
 // No local copy (D-02). A cut link (42501 grant gone, 28000 login off, or no connection) stops the feature with
 // "Connection to <provider> is off. Ask your administrator." and nothing stale is served.
@@ -64,8 +64,16 @@ export function coreLinks({ identityUrl, masterDataUrl, qmsUrl }) {
     return read('QMS', async (sql) => (await sql`select number, revision, title, type, status, effective_date::text, section_no, section_title, section_text,
         section_position from report.document_text_v1 order by number, filename, section_position limit 50000`).map((r) => ({ ...r })));
   }
+  // Owner 14 Dec 2026: the QMS CAPAs filed from CLEAR's sent CAPAs (qms report.capa_v1, QMS D-23; matched by its
+  // source_ref = the CLEAR reference). Read only; no link -> ConnectionOff (the caller says QMS is not connected).
+  async function capas(refs) {
+    if (!pools.QMS) throw new ConnectionOff('QMS');
+    if (!refs.length) return [];
+    return read('QMS', async (sql) => (await sql`select capa_number, status, status_text, source_ref from report.capa_v1
+      where source_ref = any(${refs}::text[]) order by capa_number`).map((r) => ({ ...r })));
+  }
   return {
-    holders, documents,
+    holders, documents, capas,
     linked: (kind) => !!pools[kind === 'qms' ? 'QMS' : KINDS[kind].provider],
     status: () => ({ identity: !!pools.identity, master_data: !!pools['master data'], ...(pools.QMS ? { qms: true } : {}) }),
     search: (kind, q) => query(kind, { q }),

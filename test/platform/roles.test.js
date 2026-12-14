@@ -101,11 +101,13 @@ test('roles, lead auditor blind, three departments, risk-row decisions, closing'
   assert.equal((await L('POST', `/api/audits/${aid}/close`, {})).status, 403);
   assert.equal((await AP('POST', `/api/audits/${aid}/close`, { reason: 'please' })).status, 400, 'all points must be decided');
   assert.equal((await AP('POST', `/api/audits/${aid}/close`, { decision: 'reject' })).status, 400, 'rejection needs a comment');
-  assert.equal((await AP('POST', `/api/audits/${aid}/close`, { decision: 'reject', comment: 'Finish the points first' })).status, 200);
+  assert.equal((await AP('POST', `/api/audits/${aid}/close`, { decision: 'reject', comment: 'Finish the points first' })).status, 409, 'owner 14 Dec: the CAPA is not accepted in QMS yet');
   const all = (await db`select answers from audits where id = ${aid}`)[0].answers;
   for (const l of lines) if (!all[l.key]) all[l.key] = { a: 'Compliant', st: 'reverified' };
   await db`update audits set answers = ${db.json(all)} where id = ${aid}`;
   assert.equal((await AP('GET', `/api/audits/${aid}/closing`)).j.ready, true);
+  await P.qmsAccept(AP, aid);
+  assert.equal((await AP('POST', `/api/audits/${aid}/close`, { decision: 'reject', comment: 'Finish the points first' })).status, 200);
   assert.equal((await AP('POST', `/api/audits/${aid}/close`, { comment: 'Approved' })).status, 200);
   assert.equal((await H('GET', '/api/audits/' + aid)).j.status, 'closed');
   const acts = (await AP('GET', `/api/audits/${aid}/trail`)).j.map((t) => t.action);

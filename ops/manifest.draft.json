@@ -30,7 +30,7 @@
   "signon": {
     "backchannel_logout": "/backchannel-logout"
   },
-  "publishes": [],
+  "publishes": ["capa_request_v1"],
   "reads": {
     "identity": [
       "employee_v1",
@@ -42,7 +42,7 @@
       "product_v1"
     ],
     "qms": [
-      "document_text_v1"
+      "document_text_v1", "capa_v1"
     ]
   },
   "source": {
