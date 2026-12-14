@@ -71,12 +71,13 @@ async function route() {
   }
   // pages per role (select.js ROLE_PAGES, same rule on the server): a hidden page sends the person to his own work
   const PAGE = { template: 'templates', definitions: 'definitions', item: 'item', ask: 'ask', fix: 'fix', team: 'team', account: 'account' };
-  // need to know (ACL test 9 Dec): print, closing and Audit Assistant pages = HoD + final approver; a lead auditor makes no new
+  // need to know (ACL test 9 Dec): print, closing and Audit Assistant pages = HoD + final approver (owner 14 Dec: an auditor
+  // also gets the Audit Assistant page and his own run reports, his points only); a lead auditor makes no new
   // templates (his are on his home). The page is cleared before any redirect so old content never flashes.
   const full = ME && (ME.role === 'qa' || ME.role === 'approver' || ME.role === 'viewer');
   // viewer (audit.view, lead 10 Dec): closed audits only, through the closing summary, the report (print) and exports
   if (ME?.role === 'viewer' && ['audit', 'trail'].includes(view) && id) { $app.replaceChildren(); location.hash = '#/closing/' + id; return; }
-  const away = ME && ((PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full));
+  const away = ME && ((PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full && !(ME.role === 'member' && ['assistant', 'run'].includes(view))));
   if (away) { $app.replaceChildren(); location.hash = ['closing', 'assistant', 'run', 'print'].includes(view) && id && ME.role !== 'lead' ? '#/audit/' + id : '#/'; return; }
   drawNav(view); licNoted = false;
   window.scrollTo(0, 0);

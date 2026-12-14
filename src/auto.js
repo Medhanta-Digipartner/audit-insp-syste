@@ -91,7 +91,7 @@ export function runReport(list) {
 
 /** The Audit Assistant of one app. ctx: the app's own parts (sql, AI, aiPost, trail, DATA, select.js helpers, risk step). */
 export function autoAssistant(ctx) {
-  const { sql, AI, aiPost, trail, DATA, auditLines, stateOf, FLOW_SET, GRADES, NOT_MET, riskInput, riskShape, aiRecord, siteName, HttpErr, log = console } = ctx;
+  const { sql, AI, aiPost, trail, DATA, auditLines, assigneeOf, stateOf, FLOW_SET, GRADES, NOT_MET, riskInput, riskShape, aiRecord, siteName, HttpErr, log = console } = ctx;
   const on = () => !!(AI.url && AI.auto?.on && AI.auto.instance);
   const progress = new Map(); // run id -> live progress (checks n of M, risk step); rebuilt from the database after a restart
   const busy = new Set(); // run ids being worked on now (one at a time per run)
@@ -101,6 +101,8 @@ export function autoAssistant(ctx) {
     return aiPost(AI, '/auto/' + op, { instance: AI.auto.instance, ...body }, ms, { headers: tok ? { 'x-clear-instance-token': tok } : {}, max });
   };
   const pointLines = (cfg) => new Map(auditLines(DATA, cfg).filter((l) => l.kind === 'point').map((l) => ['P:' + l.point.id, l]));
+  // owner 14 Dec 2026: an auditor's run covers only his points (auto_runs.scope); the HoD's run (scope null) the whole audit
+  const runLines = (r, cfg) => { const all = pointLines(cfg); if (!Array.isArray(r.scope)) return all; const k = new Set(r.scope); return new Map([...all].filter(([key]) => k.has(key))); };
   async function starter(r) { // the HoD who started the run: trail rows and the ledger are his
     const [x] = r.by_id ? await sql`select id, login, name from users where employee_id = ${r.by_id}` : [];
     return { id: r.by_id, dbId: x ? Number(x.id) : null, login: x?.login || '', name: x?.name || r.by_name };
@@ -108,15 +110,15 @@ export function autoAssistant(ctx) {
   const iso = (d) => (d instanceof Date ? d.toISOString() : d);
 
   // ----- POST /api/audits/:id/auto (the caller holds the audit row lock; HoD + open + points checked by the caller) -----
-  async function start(db, a, u, b) {
+  async function start(db, a, u, b, scope = null) {
     if (!on()) return { status: 'unavailable', message: 'The Audit Assistant is not switched on yet.' };
     const [busyRun] = await db`select id from auto_runs where audit_id = ${a.id} and status in ('running', 'risks')`;
     if (busyRun) throw new HttpErr(409, 'The Audit Assistant is already running for this audit.');
     const from = isoDay(b.period_from), to = isoDay(b.period_to);
     if (!from || !to || from > to) throw new HttpErr(400, 'Choose the period: from and to dates.');
-    if (!pointLines(a.config).size) throw new HttpErr(400, 'This audit has no audit points.');
-    const [r] = await db`insert into auto_runs (audit_id, by_id, by_name, period_from, period_to, status) values (${a.id}, ${u.id}, ${u.name}, ${from}, ${to}, 'running') returning id, started`;
-    await trail(db, u, a.id, '', 'Audit Assistant started', '', '', { period: from + ' to ' + to });
+    if (!runLines({ scope }, a.config).size) throw new HttpErr(400, scope ? 'No audit points are assigned to you as auditor.' : 'This audit has no audit points.');
+    const [r] = await db`insert into auto_runs (audit_id, by_id, by_name, period_from, period_to, status, scope) values (${a.id}, ${u.id}, ${u.name}, ${from}, ${to}, 'running', ${scope ? db.json(scope) : null}) returning id, started`;
+    await trail(db, u, a.id, '', 'Audit Assistant started', '', '', { period: from + ' to ' + to, ...(scope ? { 'on the points of': u.name, points: scope.length } : {}) });
     const p = { run: Number(r.id), status: 'running', phase: 'checks', started: iso(r.started), by: u.name, period_from: from, period_to: to, drafted: 0, skipped: 0,
       risk_total: 0, risk_done: 0, risk_reused: 0, risk_skipped: 0, spent: 0, cap: AI.autoRunCap, summary: {}, message: '' };
     progress.set(p.run, p);
@@ -125,8 +127,9 @@ export function autoAssistant(ctx) {
   }
 
   // ----- GET /api/audits/:id/auto: the latest run of the audit, as the page's progress panel shows it -----
-  async function status(a) {
-    const [r] = await sql`select * from auto_runs where audit_id = ${a.id} and source = 'web' order by id desc limit 1`;
+  async function status(a, byId = null) { // byId: an auditor sees his own latest run only
+    const [r] = byId ? await sql`select * from auto_runs where audit_id = ${a.id} and source = 'web' and by_id = ${byId} order by id desc limit 1`
+      : await sql`select * from auto_runs where audit_id = ${a.id} and source = 'web' order by id desc limit 1`;
     if (!r) return { status: 'none' };
     const id = Number(r.id); const live = progress.get(id) || {};
     const base = { run: id, started: iso(r.started), by: r.by_name, period_from: iso(r.period_from)?.slice?.(0, 10), period_to: iso(r.period_to)?.slice?.(0, 10),
@@ -160,7 +163,7 @@ export function autoAssistant(ctx) {
     if (!a) return finish(r, 'failed', 'The audit is gone.');
     if (r.status === 'risks') return risks(r, a, p);
     if (!r.engine_job) {
-      const points = [...pointLines(a.config).values()].map((l) => l.point.id);
+      const points = [...runLines(r, a.config).values()].map((l) => l.point.id);
       const s = await bridge('start', { payload: { audit_id: String(a.id), period_from: iso(r.period_from).slice(0, 10), period_to: iso(r.period_to).slice(0, 10), as_of: iso(r.period_to).slice(0, 10), points } });
       if (s.status !== 'running' || typeof s.job !== 'string') return finish(r, 'failed', str(s.message, 300) || 'The Audit Assistant could not start.');
       await sql`update auto_runs set engine_job = ${s.job} where id = ${r.id}`;
@@ -182,14 +185,14 @@ export function autoAssistant(ctx) {
 
   // engine result -> findings + drafts on unanswered points (one transaction, audit row locked) -> status 'risks'
   async function drafts(r, a0, out, p) {
-    const u = await starter(r); const lines = pointLines(a0.config);
+    const u = await starter(r); const lines = runLines(r, a0.config); const scoped = Array.isArray(r.scope);
     const list = []; const summary = {}; let drafted = 0, skipped = 0;
     const at = new Date().toISOString(); const run = { at, card_set: str(out.card_set, 40), rule_version: str(out.rule_version, 40), period: `${iso(r.period_from).slice(0, 10)} to ${iso(r.period_to).slice(0, 10)}` };
     const inc = out.incomplete && out.incomplete.not_run > 0 ? out.incomplete : null;
     const message = inc ? `Not finished: ${inc.not_run} of ${inc.of} checks did not run within the time limit. Their points are left blank: answer them by hand or run the Audit Assistant again later.` : '';
     await sql.begin(async (tx) => {
-      const [a] = await tx`select answers, status from audits where id = ${a0.id} for update`;
-      const answers = a.answers || {}; const open = a.status === 'open'; let changed = false;
+      const [a] = await tx`select answers, status, flow from audits where id = ${a0.id} for update`;
+      const answers = a.answers || {}; const open = a.status === 'open'; let changed = false; const allL = auditLines(DATA, a0.config);
       for (const x of Array.isArray(out.points) ? out.points : []) {
         const key = 'P:' + x.point; const l = lines.get(key); if (!l) continue; // ONLY this audit's points
         summary[x.status] = (summary[x.status] || 0) + 1;
@@ -197,6 +200,7 @@ export function autoAssistant(ctx) {
         const auto = { kind: x.status, a: FLOW_SET.includes(x.answer) ? x.answer : '', grade: GRADES.includes(x.grade) ? x.grade : '',
           ev: str(x.evidence_text, 4000), note: str(x.observation, 4000), why: str(x.decision_says, 300), pack: x.pack, ...run };
         if (!open || stateOf(answers[key]) !== '') { skipped++; continue; } // only points nobody has answered; never on a closed audit
+        if (scoped && assigneeOf(a.flow, l, allL).answerer !== r.by_id) { skipped++; continue; } // an auditor's run: still his point now
         // an earlier run's risk suggestion for the same point and the same findings is reused (no new AI call)
         const old = answers[key]?.auto; if (old?.sug && old.a === auto.a && rkey({ l, auto: old }) === rkey({ l, auto })) auto.sug = old.sug;
         answers[key] = { ...(answers[key] || {}), auto }; changed = true; drafted++;
@@ -214,7 +218,7 @@ export function autoAssistant(ctx) {
 
   // the AI risk step: Not / Partially / Conditionally compliant drafts of THIS run with an observation, no suggestion yet
   async function risks(r, a, p) {
-    const u = await starter(r); const lines = pointLines(a.config); const started = iso(r.started);
+    const u = await starter(r); const lines = runLines(r, a.config); const started = iso(r.started);
     const [{ answers }] = await sql`select answers from audits where id = ${a.id}`;
     const todo = (r.findings || []).map((f) => ({ key: f.key, l: lines.get(f.key), auto: answers?.[f.key]?.auto, v: answers?.[f.key] }))
       .filter((x) => x.l && x.auto && x.auto.at >= started && stateOf(x.v) === '' && NOT_MET.has(x.auto.a) && (x.auto.note || '').length >= 20);
@@ -280,5 +284,5 @@ export function autoAssistant(ctx) {
   let timer = null;
   const startWatcher = () => { if (!timer) { timer = setInterval(() => tick().catch(() => {}), AI.auto?.pollMs || 10_000); timer.unref(); } };
   const stopWatcher = () => { clearInterval(timer); timer = null; };
-  return { on, start, status, tick, products, startWatcher, stopWatcher };
+  return { on, start, status, tick, products, startWatcher, stopWatcher, runLines };
 }

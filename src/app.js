@@ -586,7 +586,7 @@ export function createApp(deps) {
     return { status: 'ok', overall, now: nowList, risks };
   }
   // Audit Assistant (round 3): src/auto.js; the watcher finds running runs again after a restart
-  const AUTO = autoAssistant({ sql, AI, aiPost, trail, DATA, auditLines, stateOf, FLOW_SET: FLOW_ANSWERS.set, GRADES, NOT_MET, riskInput, riskShape, aiRecord, siteName: SITE, HttpErr });
+  const AUTO = autoAssistant({ sql, AI, aiPost, trail, DATA, auditLines, assigneeOf, stateOf, FLOW_SET: FLOW_ANSWERS.set, GRADES, NOT_MET, riskInput, riskShape, aiRecord, siteName: SITE, HttpErr });
   if (deps.autoWatcher !== false) AUTO.startWatcher();
   // connected products' links + logos: https://<sub>.<PRODUCTS_HOST>/ (server.js: AUDIT_PRODUCTS_HOST, else this app's host minus "audit.")
   const PHOST = /^[a-z0-9.-]+$/.test(deps.productsHost || '') ? deps.productsHost : '';
@@ -642,7 +642,9 @@ export function createApp(deps) {
     // Audit Assistant reports of a CLOSED audit (mineAudit); no trail, files or actions
     if (u.role === 'viewer' && (m !== 'GET' || !VIEWER_SUBS.has(sub))) throw new HttpErr(403, 'Read only: you see the closing summary, report and exports of closed audits.');
     const full = u.role === 'qa' || u.role === 'approver' || u.role === 'viewer';
-    if (!full && FULL_SUBS.has(sub) && m === 'GET') throw new HttpErr(403, 'Only the HoD and the final approver can see this.');
+    // owner 14 Dec 2026: an auditor (audit team) sees the status and reports of HIS OWN Audit Assistant runs (his points only)
+    const ownRuns = u.role === 'member' && (sub === '/auto' || sub === '/runs');
+    if (!full && !ownRuns && FULL_SUBS.has(sub) && m === 'GET') throw new HttpErr(403, 'Only the HoD and the final approver can see this.');
     const hodOpen = u.role === 'qa' && open;
     if (hodOpen && HOD_OPEN_DENY.has(sub)) throw new HttpErr(403, 'The HoD sees the audit answers, trail and exports after the audit is closed.');
     const mine = () => ownKeys(u, flow, answers, cfg, open);
@@ -665,16 +667,20 @@ export function createApp(deps) {
           files: (await filesOf(a.id)).filter((f) => k.has(f.key)), ...(await peopleFor(u, flow)), member_view: true, own_keys: [...k] }; }
         return { ...base, answers, flow, files: u.role === 'viewer' ? [] : await filesOf(a.id), ...(await peopleFor(u, flow)), gaps: await gapsOf(flow), ...(u.role === 'viewer' ? { viewer: true } : {}) };
       }
-      if (sub === '/auto') return AUTO.status(a);
+      if (sub === '/auto') return AUTO.status(a, ownRuns ? u.id : null);
       if (sub === '/runs') {
         const one = (r) => ({ id: Number(r.id), started: iso(r.started), finished: iso(r.finished), by: r.by_name, status: r.status, card_set: r.card_set, rule_version: r.rule_version,
           period: `${day(r.period_from)} to ${day(r.period_to)}`, counts: r.counts || {}, drafted: r.drafted, skipped: r.skipped, risk_done: r.risk_done, message: r.message,
           source: r.source === 'cli' ? 'command line' : 'web', period_from: day(r.period_from), period_to: day(r.period_to) });
-        // every point of the audit, also in runs stored before round 3c (points with no automated check were left out)
-        const lines = new Map(auditLines(DATA, cfg).filter((l) => l.kind === 'point').map((l) => ['P:' + l.point.id, l]));
-        const whole = (r) => (['risks', 'done'].includes(r.status) ? { ...r, ...runReport(allPoints(r.findings || [], lines, /^Not finished/.test(r.message || ''))) } : r);
-        if (!subId) return (await sql`select * from auto_runs where audit_id = ${a.id} order by id desc`).map(whole).map(one);
-        const [r0] = await sql`select * from auto_runs where id = ${+subId} and audit_id = ${a.id}`; if (!r0) throw new HttpErr(404, 'Report not found');
+        // every point of the run (the whole audit, or an auditor's own points), also in runs stored before round 3c (points
+        // with no automated check were left out); an auditor gets only his own runs, and in them only his own points
+        const k = ownRuns ? mine() : null;
+        const whole = (r) => { if (!['risks', 'done'].includes(r.status)) return r;
+          const lines = new Map([...AUTO.runLines(r, cfg)].filter(([key]) => !k || k.has(key)));
+          return { ...r, ...runReport(allPoints((r.findings || []).filter((f) => lines.has(f.key)), lines, /^Not finished/.test(r.message || ''))) }; };
+        if (!subId) return (ownRuns ? await sql`select * from auto_runs where audit_id = ${a.id} and by_id = ${u.id} order by id desc`
+          : await sql`select * from auto_runs where audit_id = ${a.id} order by id desc`).map(whole).map(one);
+        const [r0] = await sql`select * from auto_runs where id = ${+subId} and audit_id = ${a.id}`; if (!r0 || (ownRuns && r0.by_id !== u.id)) throw new HttpErr(404, 'Report not found');
         const r = whole(r0); const findings = r.findings || [];
         for (const f of findings) { const au = answers[f.key]?.auto; if (au?.sug && au.at >= iso(r.started) && (!r.finished || au.at <= iso(r.finished))) f.sug = au.sug; }
         if (tail) return runXlsx(a, one(r), findings, u);
@@ -775,11 +781,20 @@ export function createApp(deps) {
       return aiStart('risk', u, { audit: a.id, key: l.key }, () => aiPost(AI, '/risk', input, 20 * 60_000), riskShape);
     }
     if (sub === '/auto') {
-      qaOnly(u, 'Only the HoD can run the Audit Assistant.');
+      // the HoD: the whole audit (as before). Owner 14 Dec 2026: the AUDITOR of points in a started audit: only his points
+      // (area assignment + single-point overrides); drafts only on his unanswered points. Verifiers do not run it.
+      let scope = null;
+      if (u.role !== 'qa') {
+        const no = 'Only the HoD, or the auditor of audit points (on his own points), can run the Audit Assistant.';
+        if (u.role !== 'member' || !has(u, 'audit.audit.perform') || !isStarted(flow)) throw new HttpErr(403, no);
+        const all = auditLines(DATA, cfg);
+        scope = all.filter((l) => l.kind === 'point' && assigneeOf(flow, l, all).answerer === u.id).map((l) => l.key);
+        if (!scope.length) throw new HttpErr(403, no);
+      }
       if (!AUTO.on()) return { status: 'unavailable', message: 'The Audit Assistant is not switched on yet.' };
       if (!open) throw new HttpErr(409, 'This audit is not open.');
       if (modeOf(cfg) !== 'points') throw new HttpErr(400, 'The Audit Assistant works on audit-point checklists.');
-      return AUTO.start(db, a, u, b);
+      return AUTO.start(db, a, u, b, scope);
     }
     if (sub === '/assign') {
       // owner 13 Dec 2026: only the lead auditor of this audit assigns (areas and single points), before and after the start

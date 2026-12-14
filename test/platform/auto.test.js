@@ -82,8 +82,10 @@ test('off by default: no setting = off; the access rules apply even when off', a
   assert.equal((await C.hod('POST', `/api/audits/${aid}/auto`, period)).j.status, 'unavailable');
   assert.deepEqual((await C.hod('GET', `/api/audits/${aid}/auto`)).j, { status: 'none' });
   assert.deepEqual((await C.hod('GET', '/api/products')).j, { products: [] });
-  for (const who of ['m1', 'ld', 'ap']) assert.equal((await C[who]('POST', `/api/audits/${aid}/auto`, period)).status, 403, 'POST ' + who);
-  for (const who of ['m1', 'ld']) assert.equal((await C[who]('GET', `/api/audits/${aid}/auto`)).status, 403, 'GET ' + who);
+  for (const who of ['m2', 'ld', 'ap']) assert.equal((await C[who]('POST', `/api/audits/${aid}/auto`, period)).status, 403, 'POST ' + who);
+  assert.equal((await C.m1('POST', `/api/audits/${aid}/auto`, period)).j.status, 'unavailable', 'the auditor (owner 14 Dec): same "off" answer');
+  assert.equal((await C.ld('GET', `/api/audits/${aid}/auto`)).status, 403, 'GET ld');
+  assert.deepEqual((await C.m1('GET', `/api/audits/${aid}/auto`)).j, { status: 'none' }, 'the auditor: his own runs only');
   assert.equal((await db`select count(*)::int as n from auto_runs where audit_id = ${aid}`)[0].n, 0);
 });
 
@@ -110,7 +112,7 @@ test('a run: only this audit\'s points, this installation\'s connections, drafts
   assert.equal((await C.m1('POST', `/api/audits/${aid}/line`, { key: k0, action: 'answer', a: 'Compliant', note: 'Seen on site.' })).status, 200);
   assert.equal((await C.hod('GET', '/api/me')).j.auto, true);
   assert.equal((await C.m1('GET', '/api/me')).j.auto, true, 'flag only: the route is the HoD\'s');
-  for (const who of ['m1', 'ld', 'ap']) assert.equal((await C[who]('POST', `/api/audits/${aid}/auto`, period)).status, 403, who);
+  for (const who of ['m2', 'm3', 'ld', 'ap']) assert.equal((await C[who]('POST', `/api/audits/${aid}/auto`, period)).status, 403, who + ' (verifiers do not run it)');
   assert.equal((await C.hod('POST', `/api/audits/${aid}/auto`, { period_from: '2026-12-01', period_to: '2026-01-01' })).status, 400);
   const r0 = await C.hod('POST', `/api/audits/${aid}/auto`, period);
   assert.equal(r0.status, 200, JSON.stringify(r0.j)); assert.equal(r0.j.status, 'running'); assert.equal(r0.j.phase, 'checks');
@@ -144,7 +146,8 @@ test('a run: only this audit\'s points, this installation\'s connections, drafts
   assert.equal(rep.findings.length, 12); const nc = rep.findings.find((f) => f.key === notMet[0].key);
   assert.equal(nc.sug.risks[0].level, 'High', 'the AI risk table on the report'); assert.match(nc.summary, /record/); assert.deepEqual(nc.d.products, ['Deviations & CAPA (DIVE)', 'Platform (core)']);
   assert.equal((await C.hod('GET', `/api/audits/${aid}/runs/${runs[0].id}/export.xlsx`)).status, 200);
-  for (const who of ['m1', 'm2', 'ld']) { assert.equal((await C[who]('GET', `/api/audits/${aid}/runs`)).status, 403, who); assert.equal((await C[who]('GET', `/api/audits/${aid}/runs/${runs[0].id}`)).status, 403, who); }
+  assert.equal((await C.ld('GET', `/api/audits/${aid}/runs`)).status, 403); assert.equal((await C.ld('GET', `/api/audits/${aid}/runs/${runs[0].id}`)).status, 403);
+  for (const who of ['m1', 'm2']) { assert.deepEqual((await C[who]('GET', `/api/audits/${aid}/runs`)).j, [], who + ': not his run'); assert.equal((await C[who]('GET', `/api/audits/${aid}/runs/${runs[0].id}`)).status, 404, who); }
   // trail (read after close by the HoD; the approver may read it now)
   const tr = (await C.ap('GET', `/api/audits/${aid}/trail`)).j.map((t) => t.action);
   assert.ok(tr.includes('Audit Assistant started') && tr.includes('Audit Assistant finished')); assert.equal(tr.filter((x) => x === 'Audit Assistant draft').length, 11);
@@ -234,4 +237,51 @@ test('the cap per run, the other installation, an engine that fails', async () =
   // a withdrawn audit cannot be run
   assert.equal((await C.hod('DELETE', '/api/audits/' + id4, { reason: 'test only' })).status, 200);
   on('demo'); assert.ok([404, 409].includes((await C.hod('POST', `/api/audits/${id4}/auto`, period)).status));
+});
+
+// owner 14 Dec 2026: the AUDITOR of points in a started audit runs the Assistant on HIS points only (area assignment +
+// single-point overrides); drafts only on his unanswered points; his own status and reports, his points only
+test('an auditor runs the Audit Assistant on his own points only', async () => {
+  on('demo'); mode('ok'); AI.autoRunCap = 30;
+  const m4 = await P.person('m4', 'member'); U.m4 = m4.sub; C.m4 = P.as(m4);
+  // not started yet: the team does not have the audit
+  const planned = await leadAudit(C.hod, C.ld, U.ld, tid, 'Planned');
+  assert.equal((await C.ld('POST', `/api/audits/${planned}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2 } } })).status, 200);
+  assert.equal((await C.m1('POST', `/api/audits/${planned}/auto`, period)).status, 404, 'not started');
+  // started: QS to m1 (verifier m2, re-verifier m3); two single points to m4
+  const id = await leadAudit(C.hod, C.ld, U.ld, tid, 'Auditor run');
+  const ls = auditLines(DATA, (await C.hod('GET', '/api/audits/' + id)).j.config).filter((l) => l.kind === 'point');
+  const m4keys = [ls[1].key, ls[2].key]; const m1keys = ls.map((l) => l.key).filter((k) => !m4keys.includes(k));
+  assert.equal((await C.ld('POST', `/api/audits/${id}/assign`, { areas: { QS: { answerer: U.m1, verifier: U.m2, reverifier: U.m3 } },
+    lines: Object.fromEntries(m4keys.map((k) => [k, { answerer: U.m4 }])) })).status, 200);
+  assert.equal((await C.ld('POST', `/api/audits/${id}/start`, {})).status, 200);
+  const k0 = m1keys[0];
+  assert.equal((await C.m1('POST', `/api/audits/${id}/line`, { key: k0, action: 'answer', a: 'Compliant', note: 'Seen on site.' })).status, 200);
+  for (const who of ['m2', 'm3', 'ld', 'ap']) assert.equal((await C[who]('POST', `/api/audits/${id}/auto`, period)).status, 403, who);
+  const r0 = await C.m1('POST', `/api/audits/${id}/auto`, period); assert.equal(r0.status, 200, JSON.stringify(r0.j)); assert.equal(r0.j.status, 'running');
+  assert.equal((await C.m4('POST', `/api/audits/${id}/auto`, period)).status, 409, 'one run per audit at a time');
+  assert.equal((await C.hod('POST', `/api/audits/${id}/auto`, period)).status, 409);
+  const r = await untilDone(id);
+  assert.equal(r.status, 'done', r.message); assert.deepEqual(r.scope.sort(), [...m1keys].sort());
+  assert.deepEqual(last().points.sort(), m1keys.map((k) => k.slice(2)).sort(), 'the engine got ONLY his points');
+  assert.equal(r.drafted, m1keys.length - 1); assert.equal(r.skipped, 1, 'his answered point left alone');
+  const [{ answers }] = await db`select answers from audits where id = ${id}`;
+  for (const k of m4keys) assert.equal(answers[k], undefined, 'nothing on another auditor\'s points');
+  assert.equal(answers[k0].auto, undefined); assert.ok(m1keys.slice(1).every((k) => answers[k].auto && answers[k].st === undefined), 'drafts on his unanswered points');
+  const usage = await db`select employee_id from ai_usage where feature = 'auto' and audit_id = ${id}`;
+  assert.ok(usage.length > 0 && usage.every((x) => x.employee_id === U.m1), 'the risk step is in his name (same cap per run)');
+  // status and reports: his own, his points only; others see nothing of it
+  const st = (await C.m1('GET', `/api/audits/${id}/auto`)).j; assert.equal(st.status, 'done'); assert.equal(st.drafted, m1keys.length - 1);
+  assert.deepEqual((await C.m4('GET', `/api/audits/${id}/auto`)).j, { status: 'none' });
+  const mr = (await C.m1('GET', `/api/audits/${id}/runs`)).j; assert.equal(mr.length, 1);
+  const rep = (await C.m1('GET', `/api/audits/${id}/runs/${mr[0].id}`)).j;
+  assert.deepEqual(rep.findings.map((f) => f.key).sort(), [...m1keys].sort(), 'the report lists only his points');
+  assert.equal((await C.m1('GET', `/api/audits/${id}/runs/${mr[0].id}/export.xlsx`)).status, 200);
+  assert.deepEqual((await C.m4('GET', `/api/audits/${id}/runs`)).j, []); assert.equal((await C.m4('GET', `/api/audits/${id}/runs/${mr[0].id}`)).status, 404);
+  // the HoD sees the run (its scope only) and still runs the whole audit; drafts then land on the points nobody answered
+  const hr = (await C.hod('GET', `/api/audits/${id}/runs/${mr[0].id}`)).j; assert.equal(hr.findings.length, m1keys.length);
+  assert.equal((await C.hod('POST', `/api/audits/${id}/auto`, period)).status, 200);
+  const w = await untilDone(id); assert.equal(w.scope, null); assert.equal(last().points.length, ls.length, 'whole audit');
+  const tr = (await C.ap('GET', `/api/audits/${id}/trail`)).j.find((t) => t.action === 'Audit Assistant started' && t.detail['on the points of']);
+  assert.equal(tr.detail['on the points of'], 'User m1'); assert.equal(tr.detail.points, m1keys.length);
 });

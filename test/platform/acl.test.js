@@ -41,7 +41,9 @@ test('ACL matrix: role x audit route (need to know)', async () => {
     [`/files/${f1}`]: 'GET', [`/files/${f3}`]: 'GET' };
   // expected status per role (m1 = member on the audit (A1 auditor), m2 = A1 verifier, mx = member not on it)
   const all = (s) => Object.fromEntries(Object.keys(R).map((x) => [x, s]));
-  const member = (own) => ({ ...all(403), '': 200, '/trail': 200, [`/files/${f1}`]: own ? 200 : 404, [`/files/${f3}`]: 404 });
+  // owner 14 Dec: a member gets the status and list of HIS OWN Audit Assistant runs (none here); another person's run = 404
+  const member = (own) => ({ ...all(403), '': 200, '/trail': 200, [`/files/${f1}`]: own ? 200 : 404, [`/files/${f3}`]: 404,
+    '/runs': 200, [`/runs/${rid}`]: 404, [`/runs/${rid}/export.xlsx`]: 404, '/auto': 200 });
   // owner 10 Dec: the HoD sees no points of an OPEN audit (no answers, files, exports, print, trail); Assistant runs + closing readiness stay
   const hodOpen = { ...all(200), '/trail': 403, '/export.xlsx': 403, '/export.pdf': 403, [`/files/${f1}`]: 403, [`/files/${f3}`]: 403 };
   const E = { hod: hodOpen, ap: all(200), lead: { ...all(403), '': 200 }, lead2: all(404), m1: member(true), m2: member(true), mx: all(404), vw: all(404) };

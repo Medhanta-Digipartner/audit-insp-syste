@@ -153,7 +153,7 @@ function autoNote(d, draft) {
     h('b', {}, AUTO_KIND[d.kind] || d.kind), d.why ? h('span', { class: 'muted' }, ' – ' + d.why) : null,
     draft ? h('div', { class: 'muted' }, d.a ? 'Prefilled below from the plant data. Check it, change what is wrong, then submit the answer.' : 'Not answered by the Audit Assistant: check it yourself.') : null), det);
 }
-function autoPanel(id, onDone) {
+function autoPanel(id, onDone, mine = false) { // mine (owner 14 Dec): an auditor's run on his own points only
   const box = h('div', { class: 'panel runbox' }); const from = h('input', { type: 'date' }), to = h('input', { type: 'date' });
   const y = serverNow(); to.value = y.toISOString().slice(0, 10); y.setFullYear(y.getFullYear() - 1); from.value = y.toISOString().slice(0, 10);
   const out = h('div', { class: 'small' }); let timer = null; let sawRunning = false;
@@ -171,10 +171,13 @@ function autoPanel(id, onDone) {
   };
   const poll = async () => { if (!document.body.contains(box)) return; try { show(await call('GET', `/api/audits/${id}/auto`)); } catch (x) { out.replaceChildren(h('span', { class: 'err' }, x.message)); } };
   const go = h('button', { class: 'btn pri big', disabled: !ME.auto, onclick: async () => {
-    if (!(await askConfirm('Run the Audit Assistant? It reads the plant data (read-only), fills drafts on points nobody has answered yet, and then suggests risks and fixes for the points not met.\n\nA full run can take a few hours. It runs in the background: you can leave the page and come back.', { title: 'Run the Audit Assistant', ok: 'Run Audit Assistant' }))) return;
+    if (!(await askConfirm(mine ? 'Run the Audit Assistant on your points? It reads the plant data (read-only), fills drafts on YOUR audit points that are not answered yet (nobody else\'s), and then suggests risks and fixes for the points not met.\n\nA run can take a while. It runs in the background: you can leave the page and come back.'
+      : 'Run the Audit Assistant? It reads the plant data (read-only), fills drafts on points nobody has answered yet, and then suggests risks and fixes for the points not met.\n\nA full run can take a few hours. It runs in the background: you can leave the page and come back.', { title: mine ? 'Run the Audit Assistant on my points' : 'Run the Audit Assistant', ok: mine ? 'Run on my points' : 'Run Audit Assistant' }))) return;
     go.disabled = true; try { show(await call('POST', `/api/audits/${id}/auto`, { period_from: from.value, period_to: to.value })); } catch (x) { go.disabled = false; out.replaceChildren(h('span', { class: 'err' }, x.message)); }
-  } }, '▶ Run Audit Assistant');
-  add(box, h('h3', {}, 'Run the Audit Assistant'), h('p', { class: 'small muted' }, 'It checks the plant data of the connected products with fixed test cards and fills each point as a draft. People still answer, verify and re-verify.'),
+  } }, mine ? '▶ Run on my points' : '▶ Run Audit Assistant');
+  add(box, h('h3', {}, mine ? 'Run the Audit Assistant on my points' : 'Run the Audit Assistant'),
+    h('p', { class: 'small muted' }, mine ? 'It checks the plant data of the connected products with fixed test cards and fills each of YOUR unanswered points as a draft. You still check and submit each answer; it is verified and re-verified as usual.'
+      : 'It checks the plant data of the connected products with fixed test cards and fills each point as a draft. People still answer, verify and re-verify.'),
     ME.auto ? null : h('p', { class: 'small err' }, 'The Audit Assistant is not switched on for this site yet (no plant connection).'),
     h('div', { class: 'row', style: 'margin-top:6px' }, h('label', { class: 'small' }, 'Period from ', from), h('label', { class: 'small' }, 'to ', to), go), out);
   poll(); return box;
@@ -192,6 +195,9 @@ function productsPanel(list) {
 const countsText = (c) => RUN_ORDER_UI.filter((k) => c?.[k]).map((k) => `${k} ${c[k]}`).join(' · ');
 const NO_CHECK = 'No automated check'; // a point with no check in the card set: a person must audit it (neutral, round 3c)
 const RUN_ORDER_UI = ['Not compliant', 'Partially compliant', 'Conditionally compliant', 'Needs a person on site', 'Cannot check from data', NO_CHECK, 'Compliant', 'N/A'];
+// owner 14 Dec 2026: an auditor (audit team, auditor right) of points in a started audit may run the Assistant on them
+const myAuditorPoints = (a) => { if (ME.role !== 'member' || !(ME.permissions || []).includes('audit.audit.perform') || a.planned || !a.flow) return 0;
+  const all = auditLines(DATA, a.config); return all.filter((l) => l.kind === 'point' && assigneeOf(a.flow, l, all).answerer === ME.id).length; };
 export async function viewAssistant(id) {
   const [a, runs, pr] = await Promise.all([call('GET', '/api/audits/' + id), call('GET', `/api/audits/${id}/runs`), call('GET', '/api/products')]);
   const tb = h('table', {}, h('tr', {}, ['Started', 'By', 'Period', 'Status', 'Result', ''].map((x) => h('th', {}, x))),
@@ -199,7 +205,7 @@ export async function viewAssistant(id) {
       h('td', {}, r.status === 'running' ? h('span', { class: 'muted small' }, 'running…') : h('a', { class: 'btn sm', href: `#/run/${id}/${r.id}` }, 'Open report')))));
   add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
     pageHead('Audit Assistant: ' + a.name, 'Checks the plant data of the connected products and fills drafts. People still answer, verify and re-verify.'), aiNote(),
-    qa() && a.status === 'open' && modeOf(a.config) === 'points' ? autoPanel(id, () => viewAssistant(id)) : null,
+    a.status === 'open' && modeOf(a.config) === 'points' && (qa() || myAuditorPoints(a) > 0) ? autoPanel(id, () => viewAssistant(id), !qa()) : null,
     h('div', { class: 'panel' }, h('h3', {}, 'Reports (runs of this audit)'), runs.length ? h('div', { class: 'rep tbl' }, tb) : h('p', { class: 'small muted' }, 'No run yet.')),
     productsPanel(pr.products));
 }
@@ -639,6 +645,7 @@ export async function viewFlowAudit(a) {
   add($app().replaceChildren() || $app(), backLink('#/', { qa: 'Templates & audits', approver: 'Audits to close', viewer: 'Closed audits' }[ME.role] || 'My work'),
     pageHead('Internal audit', a.name,
       full && mode === 'points' ? h('a', { class: 'btn ' + (canClose(ME) ? '' : 'pri'), href: '#/assistant/' + id }, 'Audit Assistant') : null,
+      !full && mode === 'points' && myAuditorPoints(a) > 0 ? h('a', { class: 'btn', href: '#/assistant/' + id }, 'Audit Assistant (my points)') : null,
       full ? h('a', { class: 'btn ' + (canClose(ME) ? 'pri' : ''), href: '#/closing/' + id }, closeLabel) : null,
       h('a', { class: 'btn', href: '#/trail/' + id }, full ? 'Audit trail' : 'Trail of my points'),
       full ? moreMenu([h('a', { href: `/api/audits/${id}/export.xlsx` }, 'Export Excel'),
