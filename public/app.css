@@ -517,3 +517,39 @@ tr.gapline td { color: var(--bad); font-size: .85em; padding-top: 0; background:
 /* 1.28.61: the next step while CAPAs wait for QMS (CAPA panel + under the disabled Approve / Reject): warn text 7.0:1 on white */
 .capa-why { color: var(--warn); font-weight: 600; margin: 8px 0 0; }
 .capa-info { color: var(--fg); margin: 8px 0 0; }
+
+/* ---------- field mode (owner 16 Dec 2026): the phone screens at /field (public/field.html, field.js) ----------
+   Same palette and rules as above; big touch targets (at least 48 px), 16 px fields (no iOS zoom on focus), one column. */
+body.field main { max-width: 640px; padding: 12px 12px calc(24px + env(safe-area-inset-bottom)); }
+body.field .top { padding: 8px 12px; padding-top: calc(8px + env(safe-area-inset-top)); }
+body.field .brand img { height: 30px; }
+body.field nav { margin-left: auto; width: auto; }
+body.field nav a, body.field nav button { min-height: 44px; display: inline-flex; align-items: center; }
+body.field .foot { font-size: 11px; margin: 12px auto; }
+body.field input, body.field select, body.field textarea { font-size: 16px; }
+body.field textarea { width: 100%; min-height: 88px; }
+body.field .btn, body.field .btn.sm, body.field .ans button { min-height: 48px; font-size: 16px; padding: 10px 16px; justify-content: center; }
+body.field .fbtn { width: 100%; margin-top: 10px; font-weight: 600; }
+body.field .ans.st5 { grid-template-columns: 1fr; max-width: none; gap: 8px; }
+body.field .ans.st5 button:last-child { grid-column: auto; }
+body.field .sform .row, body.field .submitrow { flex-direction: column; align-items: stretch; }
+body.field .sform input.note { width: 100%; min-height: 48px; }
+body.field .files { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+body.field .files label.btn { flex: 1 1 140px; }
+body.field .cambtn { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; } /* 5.9:1 */
+body.field .files input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+body.field details.clauses > summary { min-height: 44px; display: flex; align-items: center; }
+body.field h2 .count { margin-left: 8px; }
+.fhead h1 { margin: 6px 0 2px; }
+.fhead p { margin: 0 0 12px; }
+.fcard { background: var(--card); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 14px; margin: 0 0 12px; box-shadow: var(--shadow); }
+.fcard.todo { border-left: 5px solid var(--brand); }
+.ftitle { font-weight: 700; font-size: 17px; color: var(--fg); }
+.frow { display: flex; gap: 10px; }
+.frow > .btn { flex: 1 1 0; }
+.fnav { position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.fprog { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; font-weight: 600; }
+.fprog .minibar { flex: 1 1 100%; }
+.fsaved { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-line); border-radius: 10px; padding: 10px 12px; font-weight: 600; margin: 0 0 10px; } /* 5.6:1 */
+.fpoint .ctitle { font-size: 17px; }
+.fdone h2 { margin-top: 0; }

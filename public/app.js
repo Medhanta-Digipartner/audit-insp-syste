@@ -5,9 +5,12 @@ import { ROLES, MARKETS, AREA_NAMES, AUDIENCE_LABELS, ANSWERS, GRADES, POS, NEG,
 import { setServerTime, serverNow } from './clock.js';
 import { viewFlowAudit, viewTrail, viewTeam, viewAssistant, viewRun, viewClosing } from './flow.js'; // internal audit flow (owner 29 Nov 2026; roles, Audit Assistant, closing 9 Dec)
 import { askConfirm, tell, askText, pageHead, stepper, taskCards, section, listRow, pill, req, backLink, moreMenu } from './ui.js'; // UI revamp (owner 13 Dec 2026)
+import { fieldRoute } from './field.js'; // field mode: phone screens at /field (owner 16 Dec 2026)
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
+// field mode (owner 16 Dec 2026): the page was opened at /field (public/field.html): the phone screens of field.js
+export const FIELD = /^\/field\/?$/.test(location.pathname);
 export let DATA = null, ME = null, BYID = null; let licNoted = false; // licNoted: WHO/PIC/S licence note shown once per list
 // P-12: an API call answered 401 while signed in: the sign-in screen says the session ended; signing in comes back to
 // the same page (keepNext, this tab only). Nothing signs in again without a click.
@@ -76,14 +79,15 @@ async function route() {
   // templates (his are on his home). The page is cleared before any redirect so old content never flashes.
   const full = ME && (ME.role === 'qa' || ME.role === 'approver' || ME.role === 'viewer');
   // viewer (audit.view, lead 10 Dec): closed audits only, through the closing summary, the report (print) and exports
-  if (ME?.role === 'viewer' && ['audit', 'trail'].includes(view) && id) { $app.replaceChildren(); location.hash = '#/closing/' + id; return; }
-  const away = ME && ((PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full && !(ME.role === 'member' && ['assistant', 'run'].includes(view))));
+  if (!FIELD && ME?.role === 'viewer' && ['audit', 'trail'].includes(view) && id) { $app.replaceChildren(); location.hash = '#/closing/' + id; return; }
+  const away = !FIELD && ME && ((PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full && !(ME.role === 'member' && ['assistant', 'run'].includes(view))));
   if (away) { $app.replaceChildren(); location.hash = ['closing', 'assistant', 'run', 'print'].includes(view) && id && ME.role !== 'lead' ? '#/audit/' + id : '#/'; return; }
   drawNav(view); licNoted = false;
   window.scrollTo(0, 0);
   try {
     if (view === 'login') return await viewLogin();
     await loadData();
+    if (FIELD) return await fieldRoute(view, id); // its own few pages; the server checks every step as always
     if (view === 'template') return await viewTemplate(id);
     if (view === 'audit') return await viewAudit(id);
     if (view === 'trail') return await viewTrail(id);
@@ -111,6 +115,10 @@ function drawNav(view) {
   if (!ME) { $nav.replaceChildren(); return; }
   const a = (href, label, v) => h('a', { href, class: view === v ? 'on' : '' }, label);
   const home = { qa: 'Templates & audits', lead: 'My audits', approver: 'Audits to close' }[ME.role] || 'My work';
+  if (FIELD) { // field mode: my work, the way to full CLEAR, log out
+    $nav.replaceChildren(a('#/', 'My work', ''), h('a', { href: '/' }, 'Full CLEAR'), h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out'));
+    return;
+  }
   const items = [['#/definitions', 'Definitions', 'definitions'], ['#/ask', 'Ask', 'ask'], ['#/fix', 'Fix advice', 'fix'], ['#/team', 'Team', 'team']]
     .filter(([, , v]) => pageOn(v)).map(([hr, l, v]) => a(hr, l, v));
   const me = a('#/account', ME.name || ME.login, 'account'); me.classList.add('me');
@@ -141,7 +149,7 @@ const endedLine = () => ended && h('p', { role: 'alert' }, 'Your session has end
 function viewLogin() {
   $app.replaceChildren(h('div', { class: 'panel login' }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'),
     h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
-    endedLine(), h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri', href: '/login' }, 'Sign in')));
+    endedLine(), h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri' + (FIELD ? ' fbtn' : ''), href: FIELD ? '/login?to=field' : '/login' }, 'Sign in')));
 }
 
 // ---------- home: templates + audits ----------

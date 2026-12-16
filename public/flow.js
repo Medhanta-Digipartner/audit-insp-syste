@@ -9,7 +9,7 @@
 import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLES, RISK_LEVELS, RISK_NOTE, riskOverall, auditLines, lineStats, flowStats, assigneeOf, flowCan, assignGaps, gapText,
   stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
-  byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine } from './app.js';
+  byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine, FIELD } from './app.js';
 import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu, req } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
@@ -70,7 +70,7 @@ function riskBlock(v, ctx) {
     sug.now?.length ? h('div', { class: 'small' }, h('b', {}, 'Do now (contain):'), h('ul', {}, sug.now.map((x) => h('li', {}, x)))) : null)]));
   showSug();
   const msg = h('div', { class: 'small' });
-  const btn = ME.risk ? h('button', { type: 'button', class: 'btn sm aibtn', onclick: async () => {
+  const btn = ME.risk && !ctx.noAi ? h('button', { type: 'button', class: 'btn sm aibtn', onclick: async () => {
     const f = ctx.form(); msg.className = 'small'; msg.textContent = '';
     if (!NOT_MET.has(f.a)) { msg.textContent = 'Choose Not / Partially / Conditionally compliant first.'; return; }
     if ((f.note + ' ' + f.ev).trim().length < 20) { msg.className = 'small err'; msg.textContent = 'First write the observation (at least a sentence): the suggestion is built from it.'; return; }
@@ -284,59 +284,23 @@ export async function viewRun(id) {
 }
 
 // ---------- audit page ----------
-export async function viewFlowAudit(a) {
-  const id = a.id; const cfg = a.config; const answers = a.answers; let flow = a.flow; const mode = modeOf(cfg);
-  const T = { people: a.people || [], departments: a.departments || [], sites: a.sites || [] }; // sent with the audit (no Team access needed)
-  const people = T.people; const pname = Object.fromEntries(people.map((p) => [p.id, p.name]));
-  // only audit team members are picked (ACL test 9 Dec); people already in a slot stay listed so saving keeps them
-  const inSlot = new Set([...Object.values(flow.areas || {}).flatMap((e) => [e.answerer, e.verifier, e.reverifier]), ...Object.values(flow.lines || {}).map((e) => e.answerer)]);
-  const doers = people.filter((p) => p.role === 'member' || inSlot.has(p.id));
-  // gap warning (lead 10 Dec): only people holding the verify right count (the server sends codes to whoever assigns)
-  const VER = a.people_off ? null : new Set(people.filter((p) => (p.codes || []).includes('audit.audit.verify')).map((p) => p.id));
-  const full = ME.role === 'qa' || ME.role === 'approver'; // exports, print, closing, Audit Assistant: HoD + final approver
-  const files = a.files || [];
-  const open = () => a.status === 'open'; // withdrawn = like closed (lead 10 Dec)
-  // a member gets ONLY his own points from the server (own_keys, ACL 9 Dec): the page, the filters and the counts use just those
-  const own = a.member_view ? new Set(a.own_keys || []) : null;
-  const lines = auditLines(DATA, cfg).filter((l) => !own || own.has(l.key)); const LINE = new Map(lines.map((l) => [l.key, l]));
-  const ui = { q: '', filter: qa() || own ? 'all' : 'mine', open: new Set() };
-  const focus = sessionStorage.getItem('mac_focus'); if (focus) { sessionStorage.removeItem('mac_focus'); ui.q = focus.toLowerCase(); ui.filter = 'all'; } // "Open this point" from a report
-  const stat = h('div', { class: 'stat' }); const msg = h('span', { class: 'small muted' });
-  // steps bar (UI revamp 13 Dec): where this audit is, from what this person's page knows
-  const stepHold = h('div');
-  const stepAt = () => { const s = lineStats(lines, answers); const f = flowStats(lines, answers); return auditStep({ status: a.status, planned: a.planned, total: s.total, answered: s.done, verified: f.verified + f.reverified, reverified: f.reverified }); };
-  const allLines = auditLines(DATA, cfg); // the area team needs every line of the audit, not only the member's own
-  const ctx = (l) => ({ user: ME, open: open(), v: answers[l.key], asg: assigneeOf(flow, l, allLines) });
-  const mineNow = (l) => { const c = ctx(l); const st = stateOf(c.v); return ((st === '' || st === 'returned') && !flowCan('answer', c)) || (st === 'answered' && !flowCan('verify', c)) || (st === 'verified' && !flowCan('reverify', c)); };
-  function counts() {
-    const s = lineStats(lines, answers); const f = flowStats(lines, answers); const my = lines.filter(mineNow).length;
-    stat.replaceChildren(h('div', { class: 'statchips' }, h('span', { class: 'pill pill-brand' }, `${s.done} of ${s.total} answered`), pill(`Compliant ${s.yes}`, 'ok'), pill(`Partially ${s.partial}`, 'warn'),
-      pill(`Conditionally ${s.cond}`, 'warn'), pill(`Not compliant ${s.no}`, 'bad'), pill(`N/A ${s.na}`, 'muted')),
-      h('div', { class: 'statchips', style: 'margin-top:6px' }, pill(`To verify ${f.answered}`, 'info'), pill(`to re-verify ${f.verified}`, 'info'), pill(`re-verified ${f.reverified}`, 'ok'),
-        f.returned ? pill(`sent back ${f.returned}`, 'bad') : null, h('span', { class: 'pill pill-brand mywork' }, `your work: ${my}`)));
-    for (const [el, keys, bar] of areaCounters) { el.textContent = areaText(keys); if (bar) bar.firstChild.style.width = (keys.length ? Math.round(100 * keys.filter((k) => answers[k]?.a).length / keys.length) : 0) + '%'; }
-    stepHold.replaceChildren(stepper(stepAt(), !open()));
-  }
-  const want = (key) => {
-    const l = LINE.get(key); const v = answers[key]; const st = stateOf(v);
-    switch (ui.filter) {
-      case 'mine': return mineNow(l);
-      case 'open': return st === '';
-      case 'answered': return st === 'answered';
-      case 'verified': return st === 'verified';
-      case 'returned': return st === 'returned';
-      case 'done': return st === 'reverified';
-      case 'notmet': return NOT_MET.has(v?.a);
-      case 'unassigned': return !assigneeOf(flow, l).answerer;
-      default: return true;
-    }
-  };
-
+// One audit line's flow box (state, answer, sign-offs and the actions this person may take now), with its answer form, the
+// verifier / re-verifier form and the attachments. Used by the audit page and by field mode (phone route /field, owner
+// 16 Dec 2026: the same screens, toned down). opt: flow() = the audit's flow now (the lead auditor may re-assign on the
+// page), changed() = after each save, field = phone mode (no AI buttons; a camera button next to "Add file").
+const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+export function lineKit(a, opt = {}) {
+  const id = a.id; const answers = a.answers; const files = a.files || []; const field = !!opt.field;
+  const flowNow = () => (opt.flow ? opt.flow() : a.flow);
+  const pname = Object.fromEntries((a.people || []).map((p) => [p.id, p.name]));
+  const allLines = auditLines(DATA, a.config); // the area team needs every line of the audit, not only the member's own
+  const ctx = (l) => ({ user: ME, open: a.status === 'open', v: answers[l.key], asg: assigneeOf(flowNow(), l, allLines) });
+  const counts = () => opt.changed?.();
   // one line's flow box: who, state, the answer, sign-offs and the actions this user may take
   function flowBox(l, hint) {
     const box = h('div', { class: 'flow' });
     const draw = () => {
-      box.replaceChildren(); const v = answers[l.key] || {}; const st = stateOf(v); const asg = assigneeOf(flow, l, allLines); const c = ctx(l);
+      box.replaceChildren(); const v = answers[l.key] || {}; const st = stateOf(v); const asg = assigneeOf(flowNow(), l, allLines); const c = ctx(l);
       box.className = 'flow st-' + (st || 'open');
       const lineAsg = null; // owner 9 Dec: single points are given out by the lead auditor (lead view), not on the HoD's screen
       const dp = (d) => (d ? ` (${d})` : '');
@@ -370,16 +334,24 @@ export async function viewFlowAudit(a) {
       for (const f of mine) add(box, h('span', { class: 'chip' }, h('a', { href: `/api/audits/${id}/files/${f.id}` }, f.name), h('span', { class: 'muted' }, ` ${Math.max(1, Math.round(f.size / 1024))} KB`),
         edit ? h('button', { type: 'button', class: 'btn sm', title: 'Remove', onclick: async () => { try { await call('DELETE', `/api/audits/${id}/files/${f.id}`); files.splice(files.indexOf(f), 1); draw(); } catch (x) { err.textContent = x.message; } } }, '✕') : null));
       if (edit) {
-        const inp = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.doc,.docx,.xls,.xlsx,.csv,.txt', onchange: async () => {
-          const f = inp.files[0]; if (!f) return; err.textContent = '';
+        const up = async (f, name) => {
+          if (!f) return; err.textContent = '';
           if (f.size > 20 * 1024 * 1024) { err.textContent = 'Max 20 MB.'; return; }
           try {
-            const r = await fetch(`/api/audits/${id}/files?key=${encodeURIComponent(key)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'X-Requested-With': 'mac' }, body: f });
+            const r = await fetch(`/api/audits/${id}/files?key=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'X-Requested-With': 'mac' }, body: f });
             const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Upload failed');
-            files.push({ id: j.id, key, name: f.name, size: f.size }); draw();
+            files.push({ id: j.id, key, name, size: f.size }); draw();
           } catch (x) { err.textContent = x.message; }
-        } });
-        box.append(h('label', { class: 'btn sm' }, '+ Add file', inp), err);
+        };
+        const inp = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.doc,.docx,.xls,.xlsx,.csv,.txt', onchange: () => up(inp.files[0], inp.files[0]?.name) });
+        // field mode: the phone's camera (iOS Safari and Android: capture = the back camera); the photo gets a dated name
+        // with the extension of its picture type (the server accepts PNG / JPG / GIF / WEBP pictures, as for "Add file")
+        const cam = field ? h('input', { type: 'file', accept: 'image/*', capture: 'environment', onchange: () => {
+          const f = cam.files[0]; if (!f) return; const ext = PHOTO_EXT[f.type] || (f.name.match(/\.(jpe?g|png|gif|webp)$/i) || [])[1];
+          if (!ext) { err.textContent = 'This picture type cannot be attached. Use a JPG or PNG photo.'; return; }
+          up(f, `Photo ${new Date().toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-')}.${ext.toLowerCase()}`);
+        } }) : null;
+        box.append(cam ? h('label', { class: 'btn sm cambtn' }, 'Take photo', cam) : '', h('label', { class: 'btn sm' }, '+ Add file', inp), err);
       }
     };
     draw(); return box;
@@ -390,7 +362,7 @@ export async function viewFlowAudit(a) {
     const cond = h('textarea', { placeholder: 'Condition (required): what must happen, by when' }); cond.value = v.cond || '';
     const ev = h('textarea', { class: 'short', placeholder: 'Evidence seen (SOP / record numbers, what was observed)' }); ev.value = v.ev || d?.ev || '';
     const note = h('textarea', { class: 'short', placeholder: 'Observation' }); note.value = v.note || d?.note || '';
-    const rb = riskBlock(v, { id, key: l.key, form: () => ({ a: cur, note: note.value, ev: ev.value, cond: cond.value }) });
+    const rb = riskBlock(v, { id, key: l.key, noAi: field, form: () => ({ a: cur, note: note.value, ev: ev.value, cond: cond.value }) });
     const notmet = h('div', {}, rb.el);
     const condL = h('label', { class: 'f' }, h('span', {}, 'Condition', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')), cond);
     const show = () => { condL.style.display = cur === 'Conditionally compliant' ? '' : 'none'; notmet.style.display = NOT_MET.has(cur) ? '' : 'none'; btns.forEach((b, i) => { b.classList.toggle('on', FLOW_ANSWERS.set[i] === cur); b.setAttribute('aria-pressed', String(FLOW_ANSWERS.set[i] === cur)); }); };
@@ -407,7 +379,7 @@ export async function viewFlowAudit(a) {
     } }, stateOf(v) === 'answered' ? 'Update answer' : 'Submit answer');
     // owner 9 Dec (slide 5): the compliance choice sits just above the submit part; the risk table follows a not-met choice
     const sopBox = h('div');
-    const sopBtn = ME.sop && l.kind === 'point' && ME.role !== 'qa' && ME.role !== 'lead' ? h('button', { class: 'btn sm aibtn', type: 'button', onclick: async () => {
+    const sopBtn = ME.sop && !field && l.kind === 'point' && ME.role !== 'qa' && ME.role !== 'lead' ? h('button', { class: 'btn sm aibtn', type: 'button', onclick: async () => {
       if (note.value.trim().length < 20) { sopBox.replaceChildren(h('div', { class: 'notice small', role: 'status' }, 'Write the observation first (at least one sentence), then pull the SOPs.')); note.focus(); return; }
       sopBtn.disabled = true; sopBtn.setAttribute('aria-busy', 'true'); sopBox.replaceChildren(sopLoading());
       try {
@@ -446,6 +418,54 @@ export async function viewFlowAudit(a) {
       rows.length ? h('div', { class: 'tbl' }, h('table', { class: 'risktbl stack' }, h('tr', { class: 'hd' }, ['Potential risk', 'Criticality', 'Your decision'].map((x) => h('th', {}, x))), rows.map((x) => x.tr))) : null,
       h('div', { class: 'row' }, comment, h('button', { class: 'btn sm pri', onclick: () => go(act, { comment: comment.value }) }, 'Accept'), reject, err));
   }
+  return { flowBox, ctx, allLines };
+}
+
+export async function viewFlowAudit(a) {
+  const id = a.id; const cfg = a.config; const answers = a.answers; let flow = a.flow; const mode = modeOf(cfg);
+  const T = { people: a.people || [], departments: a.departments || [], sites: a.sites || [] }; // sent with the audit (no Team access needed)
+  const people = T.people; const pname = Object.fromEntries(people.map((p) => [p.id, p.name]));
+  // only audit team members are picked (ACL test 9 Dec); people already in a slot stay listed so saving keeps them
+  const inSlot = new Set([...Object.values(flow.areas || {}).flatMap((e) => [e.answerer, e.verifier, e.reverifier]), ...Object.values(flow.lines || {}).map((e) => e.answerer)]);
+  const doers = people.filter((p) => p.role === 'member' || inSlot.has(p.id));
+  // gap warning (lead 10 Dec): only people holding the verify right count (the server sends codes to whoever assigns)
+  const VER = a.people_off ? null : new Set(people.filter((p) => (p.codes || []).includes('audit.audit.verify')).map((p) => p.id));
+  const full = ME.role === 'qa' || ME.role === 'approver'; // exports, print, closing, Audit Assistant: HoD + final approver
+  const open = () => a.status === 'open'; // withdrawn = like closed (lead 10 Dec)
+  // a member gets ONLY his own points from the server (own_keys, ACL 9 Dec): the page, the filters and the counts use just those
+  const own = a.member_view ? new Set(a.own_keys || []) : null;
+  const lines = auditLines(DATA, cfg).filter((l) => !own || own.has(l.key)); const LINE = new Map(lines.map((l) => [l.key, l]));
+  const ui = { q: '', filter: qa() || own ? 'all' : 'mine', open: new Set() };
+  const focus = sessionStorage.getItem('mac_focus'); if (focus) { sessionStorage.removeItem('mac_focus'); ui.q = focus.toLowerCase(); ui.filter = 'all'; } // "Open this point" from a report
+  const stat = h('div', { class: 'stat' }); const msg = h('span', { class: 'small muted' });
+  // steps bar (UI revamp 13 Dec): where this audit is, from what this person's page knows
+  const stepHold = h('div');
+  const stepAt = () => { const s = lineStats(lines, answers); const f = flowStats(lines, answers); return auditStep({ status: a.status, planned: a.planned, total: s.total, answered: s.done, verified: f.verified + f.reverified, reverified: f.reverified }); };
+  const kit = lineKit(a, { flow: () => flow, changed: () => counts() }); const { flowBox, ctx } = kit;
+  const mineNow = (l) => { const c = ctx(l); const st = stateOf(c.v); return ((st === '' || st === 'returned') && !flowCan('answer', c)) || (st === 'answered' && !flowCan('verify', c)) || (st === 'verified' && !flowCan('reverify', c)); };
+  function counts() {
+    const s = lineStats(lines, answers); const f = flowStats(lines, answers); const my = lines.filter(mineNow).length;
+    stat.replaceChildren(h('div', { class: 'statchips' }, h('span', { class: 'pill pill-brand' }, `${s.done} of ${s.total} answered`), pill(`Compliant ${s.yes}`, 'ok'), pill(`Partially ${s.partial}`, 'warn'),
+      pill(`Conditionally ${s.cond}`, 'warn'), pill(`Not compliant ${s.no}`, 'bad'), pill(`N/A ${s.na}`, 'muted')),
+      h('div', { class: 'statchips', style: 'margin-top:6px' }, pill(`To verify ${f.answered}`, 'info'), pill(`to re-verify ${f.verified}`, 'info'), pill(`re-verified ${f.reverified}`, 'ok'),
+        f.returned ? pill(`sent back ${f.returned}`, 'bad') : null, h('span', { class: 'pill pill-brand mywork' }, `your work: ${my}`)));
+    for (const [el, keys, bar] of areaCounters) { el.textContent = areaText(keys); if (bar) bar.firstChild.style.width = (keys.length ? Math.round(100 * keys.filter((k) => answers[k]?.a).length / keys.length) : 0) + '%'; }
+    stepHold.replaceChildren(stepper(stepAt(), !open()));
+  }
+  const want = (key) => {
+    const l = LINE.get(key); const v = answers[key]; const st = stateOf(v);
+    switch (ui.filter) {
+      case 'mine': return mineNow(l);
+      case 'open': return st === '';
+      case 'answered': return st === 'answered';
+      case 'verified': return st === 'verified';
+      case 'returned': return st === 'returned';
+      case 'done': return st === 'reverified';
+      case 'notmet': return NOT_MET.has(v?.a);
+      case 'unassigned': return !assigneeOf(flow, l).answerer;
+      default: return true;
+    }
+  };
 
   // cards (same bodies as the one-person audit; the answer part is the flow box)
   function itemCard(it) {
@@ -747,8 +767,8 @@ export async function viewClosing(id, keep = {}) {
     // 1.28.61: why the buttons are disabled, right under them: the next step and the count
     cs && cs.total && !capaOk ? h('p', { class: 'small capa-why' }, `Send all CAPAs to QMS first (${cs.sent_count} of ${cs.total} sent): the button is in "CAPAs to QMS" above.`
       + (cs.off ? ' ' + cs.off : '')) : null) : null;
-  add($app().replaceChildren() || $app(), backLink('#/audit/' + id, 'Back to audit'),
-    pageHead('Closing summary: ' + a.name, null, h('button', { class: 'btn noprint', onclick: () => window.print() }, 'Print')),
+  add($app().replaceChildren() || $app(), FIELD ? backLink('#/', 'My work') : backLink('#/audit/' + id, 'Back to audit'), // field mode: back to the phone list
+    pageHead('Closing summary: ' + a.name, null, FIELD ? null : h('button', { class: 'btn noprint', onclick: () => window.print() }, 'Print')),
     stepper(auditStep({ status: a.status, planned: false, total: c.total, answered: c.total - (c.counts['Not answered'] || 0), reverified: c.decided }), a.status !== 'open'),
     gapBox(c.gaps),
     h('p', { class: 'small' }, [siteLine(a.site), a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
@@ -792,7 +812,8 @@ function capaPanel(id, a, c, cs) {
   const why = can && !c.ready ? 'The CAPAs go to QMS when every point is decided (re-verified).' : can && cs.off ? cs.off
     : can && cs.sendable ? `${cs.sendable} CAPA${cs.sendable === 1 ? '' : 's'} to send. QMS files each one as a QMS CAPA within about a minute; its QA then approves the plan. Once all are sent you can approve or reject the closure.`
     : cs.all_accepted ? (can ? 'Every CAPA is accepted in QMS.' : null) : capaPending(cs) ? capaNext(cs) : null;
-  const t = h('table', { class: 'asg' }, h('tr', {}, ['Point', 'Finding', 'Reference', 'QMS CAPA', 'Status'].map((x) => h('th', {}, x))));
+  // stack: one card per CAPA on a phone (390 px: the table used to scroll sideways; field mode 16 Dec 2026)
+  const t = h('table', { class: 'asg stack' }, h('tr', { class: 'hd' }, ['Point', 'Finding', 'Reference', 'QMS CAPA', 'Status'].map((x) => h('th', {}, x))));
   for (const i of cs.items) {
     const [lbl, tone] = CAPA_STATE[i.state] || [i.state, 'muted'];
     t.append(h('tr', {}, h('td', { 'data-label': 'Point' }, h('div', { class: 'small' }, i.title), h('div', { class: 'small muted' }, AREA_NAMES[i.area] || i.area)),

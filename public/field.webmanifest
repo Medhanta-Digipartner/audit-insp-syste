@@ -1,0 +1,18 @@
+{
+  "name": "Medhanta CLEAR Field",
+  "short_name": "CLEAR Field",
+  "description": "Medhanta CLEAR on the phone: answer, verify and approve internal audit points.",
+  "id": "/field",
+  "start_url": "/field",
+  "scope": "/field",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fffaf6",
+  "theme_color": "#7a2e0e",
+  "icons": [
+    { "src": "/brand/clear-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/brand/clear-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/clear-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/clear-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

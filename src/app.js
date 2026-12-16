@@ -1130,14 +1130,16 @@ export function createApp(deps) {
     const p = url.pathname;
     if (p === '/login' && req.method === 'GET') {
       const state = newVerifier(); const verifier = newVerifier();
+      // field mode (owner 16 Dec 2026): /login?to=field comes back to the phone screens (/field); nothing else is accepted
+      const back = url.searchParams.get('to') === 'field' ? '.f' : '';
       res.writeHead(302, { ...SEC, Location: signOn.authUrl({ state, challenge: challengeOf(verifier) }), 'Cache-Control': 'no-store',
-        'Set-Cookie': `${PENDING}=${state}.${verifier}; HttpOnly; SameSite=Lax; Path=/cb; Max-Age=600${secureFlag()}` });
+        'Set-Cookie': `${PENDING}=${state}.${verifier}${back}; HttpOnly; SameSite=Lax; Path=/cb; Max-Age=600${secureFlag()}` });
       return res.end();
     }
     if (p === '/cb' && req.method === 'GET') {
       const clear = `${PENDING}=; HttpOnly; SameSite=Lax; Path=/cb; Max-Age=0${secureFlag()}`;
       const page = (code, title, text) => { res.writeHead(code, { ...SEC, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': clear }); res.end(htmlPage(title, text)); };
-      const [state, verifier] = (cookies(req)[PENDING] || '').split('.');
+      const [state, verifier, back] = (cookies(req)[PENDING] || '').split('.');
       const code = url.searchParams.get('code'); const qs = url.searchParams.get('state');
       if (!code || !state || !verifier || qs !== state) return page(400, 'Sign-in expired', 'This sign-in link is no longer valid.');
       let w;
@@ -1152,7 +1154,7 @@ export function createApp(deps) {
       const tok = crypto.randomBytes(32).toString('base64url');
       await store.createSession(sha(tok), id, { permissions, refreshToken: w.refreshToken, idToken: w.idToken });
       await store.trail({ id, name }, 'login', 'user', id, { permissions, role: roleOf(permissions) });
-      res.writeHead(302, { ...SEC, Location: '/', 'Cache-Control': 'no-store', 'Set-Cookie': [clear, `mac_s=${tok}; HttpOnly; SameSite=Lax; Path=/${secureFlag()}`] });
+      res.writeHead(302, { ...SEC, Location: back === 'f' ? '/field' : '/', 'Cache-Control': 'no-store', 'Set-Cookie': [clear, `mac_s=${tok}; HttpOnly; SameSite=Lax; Path=/${secureFlag()}`] });
       return res.end();
     }
     if (p === '/backchannel-logout' && req.method === 'POST') {
@@ -1285,7 +1287,8 @@ export function createApp(deps) {
   }
 
   // ---------- static ----------
-  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json',
+    '.webmanifest': 'application/manifest+json' };
   async function serveStatic(req, res, url) {
     if (url.pathname === '/data/items.json') {
       // the library is for signed-in people only
@@ -1295,7 +1298,8 @@ export function createApp(deps) {
       res.writeHead(200, { ...SEC, 'Content-Type': 'application/json', ETag: DATA_ETAG, 'Cache-Control': 'no-cache', ...(gz ? { 'Content-Encoding': 'gzip' } : {}) });
       return res.end(gz ? DATA_GZ : DATA_RAW);
     }
-    const rel = url.pathname === '/' ? '/index.html' : url.pathname;
+    // field mode (owner 16 Dec 2026): the phone screens at /field (the Android app and the iPhone home-screen web app open it)
+    const rel = url.pathname === '/' ? '/index.html' : /^\/field\/?$/.test(url.pathname) ? '/field.html' : url.pathname;
     const base = rel.startsWith('/brand/') ? ROOT : path.join(ROOT, 'public');
     const f = path.normalize(path.join(base, rel));
     if (!f.startsWith(base + path.sep) || (base === ROOT && !f.startsWith(path.join(ROOT, 'brand') + path.sep)) || !fs.existsSync(f) || !fs.statSync(f).isFile()) {
