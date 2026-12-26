@@ -438,7 +438,7 @@ async function viewTemplate(id) {
   let t = { name: '', config: { mode: 'clauses', markets: ['india'], plants: [], audiences: ['manufacturer'], removed: {}, company_items: [] } };
   if (id && id !== 'new') t = await call('GET', '/api/templates/' + id);
   const cfg = structuredClone(t.config); cfg.mode = modeOf(cfg); cfg.removed ||= {}; cfg.company_items ||= [];
-  const ui = { showBg: false, q: '', open: new Set() };
+  const ui = { showBg: false, q: '', open: new Set(), sel: new Set() }; // sel: areas ticked for "Remove selected" (owner 26 Dec)
   // owner 9 Dec: the HoD makes the template SHELL (name, style, markets, plant types, who is audited, site, lead auditor) and never
   // sees the point list; the template's lead auditor sees the points, edits them (Edit template) and finalises. A saved template
   // opens in VIEW mode; "Edit template" switches to edit (a new one starts in edit).
@@ -530,6 +530,34 @@ async function viewTemplate(id) {
     stat.replaceChildren(); add(stat, h('b', {}, live.length - hiddenBg - nOther), pts ? ' audit points · ' : ' items · ', nOther ? [h('b', {}, nOther), ' other requirements · '] : null, h('b', {}, lines.length), pts ? ' lines to answer · ' : ' check points (Yes/No/N/A) · ',
       h('b', {}, all.length - live.length), ' removed · ', h('b', {}, cfg.company_items.length), ' company items', hiddenBg ? ` · ${hiddenBg} background items hidden` : '');
     body.replaceChildren();
+    // owner 26 Dec 2026: tick several areas (departments) and remove them together: one confirm listing them, one reason,
+    // one request (the server checks the same rule per area and writes one trail entry per area)
+    const multi = edit && isLead; const removable = new Map(); const boxes = [];
+    const selAll = h('input', { type: 'checkbox', class: 'selall', onchange: () => { for (const [a] of removable) selAll.checked ? ui.sel.add(a) : ui.sel.delete(a); syncSel(); } });
+    const remSel = h('button', { type: 'button', class: 'btn sm danger', onclick: () => removeSelected() });
+    const syncSel = () => {
+      for (const [a, cb] of boxes) cb.checked = ui.sel.has(a);
+      const n = ui.sel.size; remSel.textContent = `Remove selected (${n})`; remSel.disabled = !n;
+      selAll.checked = removable.size > 0 && n === removable.size; selAll.indeterminate = n > 0 && n < removable.size; selAll.disabled = !removable.size;
+    };
+    async function removeSelected() {
+      const list = [...ui.sel].filter((a) => removable.has(a)); if (!list.length) return;
+      const unit = pts ? 'points' : 'items';
+      const why = await askText(`Remove ${list.length === 1 ? 'this area' : `these ${list.length} areas`} from the template?\n\n${list.map((a) => `• ${AREA_NAMES[a] || a} (${removable.get(a)} ${unit})`).join('\n')}`
+        + (dirty ? '\n\nYour other unsaved point changes are saved first.' : ''), '',
+        { title: 'Remove selected areas', ok: list.length === 1 ? 'Remove 1 area' : `Remove ${list.length} areas`, danger: true, required: true,
+          input: { label: 'Reason (required, one reason for all)', placeholder: 'e.g. "No sterile products made at this site"' } });
+      if (!why?.trim()) return;
+      msg.textContent = ''; msg.className = 'small';
+      try {
+        if (dirty) { await call('PUT', `/api/templates/${id}/points`, { removed: cfg.removed, company_items: cfg.company_items }); dirty = false; }
+        const r = await call('POST', `/api/templates/${id}/remove-areas`, { areas: list, reason: why.trim() });
+        cfg.removed = r.removed; ui.sel.clear(); drawBody();
+        msg.textContent = `Removed ${r.areas.length} ${r.areas.length === 1 ? 'area' : 'areas'} ✓`; msg.className = 'small saved';
+      } catch (e) { msg.textContent = e.message; msg.className = 'small err'; }
+    }
+    if (multi) body.append(h('div', { class: 'panel row multisel' }, h('label', { class: 'small' }, selAll, ' Select all areas'), remSel,
+      h('span', { class: 'small muted' }, 'Tick areas (departments) that do not apply and remove them together.')));
     for (const [area, xs] of byArea(all)) {
       const companies = cfg.company_items.filter((c) => c.area === area);
       const vis = xs.filter((x) => !isRem(x) && (pts || ui.showBg || !x.it.bg) && ok(x));
@@ -547,7 +575,14 @@ async function viewTemplate(id) {
         for (const x of xs) if (!isRem(x)) cfg.removed[x.key] = why.trim();
         dirty = true; drawBody();
       } }, allRem ? 'Put back whole area' : 'Remove whole area');
-      det.append(h('summary', {}, h('span', {}, AREA_NAMES[area] || area),
+      let tick = null;
+      if (multi && xs.length && !allRem) {
+        removable.set(area, xs.length - nRem);
+        tick = h('input', { type: 'checkbox', class: 'areasel', 'aria-label': 'Select ' + (AREA_NAMES[area] || area), onclick: (e) => e.stopPropagation(),
+          onchange: () => { tick.checked ? ui.sel.add(area) : ui.sel.delete(area); syncSel(); } });
+        boxes.push([area, tick]);
+      }
+      det.append(h('summary', {}, h('span', {}, tick, AREA_NAMES[area] || area),
         h('span', { class: 'c' }, allRem ? ['Removed: ', h('i', {}, cfg.removed[xs[0].key]), companies.length ? ' · ' + companies.length + ' company' : '']
           : `${vis.length} ${pts ? 'points' : 'items'}${companies.length ? ' + ' + companies.length + ' company' : ''}${nRem ? ' · ' + nRem + ' removed' : ''}`, areaBtn ? ' ' : '', areaBtn)), inner);
       const fill = () => {
@@ -562,6 +597,7 @@ async function viewTemplate(id) {
       if (det.open) fill();
       body.append(det);
     }
+    if (multi) { for (const a of [...ui.sel]) if (!removable.has(a)) ui.sel.delete(a); syncSel(); }
   }
   function templateCard(x, removed) {
     const c = h('div', { class: 'card' + (x.it?.bg ? ' bgitem' : '') + (removed ? ' removed' : '') + (x.p ? ' point' : '') });

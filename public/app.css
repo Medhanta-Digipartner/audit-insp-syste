@@ -553,3 +553,9 @@ body.field h2 .count { margin-left: 8px; }
 .fsaved { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-line); border-radius: 10px; padding: 10px 12px; font-weight: 600; margin: 0 0 10px; } /* 5.6:1 */
 .fpoint .ctitle { font-size: 17px; }
 .fdone h2 { margin-top: 0; }
+/* owner 26 Dec 2026: the lead ticks several areas and removes them together (template editor) */
+.multisel { padding: 10px 14px; margin-bottom: 10px; }
+.multisel label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.selall, .areasel { width: 18px; height: 18px; accent-color: var(--brand); cursor: pointer; flex: none; }
+.areasel { margin: 0 8px 0 0; vertical-align: -3px; }
+@media (max-width: 700px) { .multisel .btn { flex: 1 1 100%; justify-content: center; min-height: 40px; } .selall, .areasel { width: 22px; height: 22px; } }

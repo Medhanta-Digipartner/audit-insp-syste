@@ -14,7 +14,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
-import { MARKETS, AREA_NAMES, ANSWERS, GRADES, modeOf, auditLines, lineStats, answersFor, otherKey,
+import { MARKETS, AREA_NAMES, ANSWERS, GRADES, modeOf, auditLines, selectItems, selectPoints, selectOthers, lineStats, answersFor, otherKey,
   FLOW_ANSWERS, NOT_MET, STATES, ROLES, stateOf, assigneeOf, flowCan, flowStats, cleanRisks, riskText, trailDetail,
   canSeeContent, canAssign, isStarted, canClose, cleanRiskDecisions, rdText, canUse, ROLE_PAGES, assignGaps, roleOf, ROLE_ORDER, ROLE_CODES, riskReview, RISK_LEVELS } from '../public/select.js';
 import { asPermissions, newVerifier, challengeOf } from './signon.js';
@@ -276,6 +276,16 @@ export function createApp(deps) {
     await trail(tx, u, aid, '', 'audit created', '', 'not started', { template: t.name, 'lead auditor': lead.name });
     return aid;
   }
+  // every candidate key of a template per area, removed ones included: exactly what the lead's editor lists (and what
+  // "Remove whole area" removes): points + other requirements in points mode, clause items in clauses mode
+  function areaKeys(cfg) {
+    const g = new Map(); const put = (a, k) => { if (!g.has(a)) g.set(a, []); g.get(a).push(k); };
+    if (modeOf(cfg) === 'points') {
+      for (const x of selectPoints(DATA, cfg, { keepRemoved: true })) put(x.area, 'P:' + x.id);
+      for (const o of selectOthers(DATA, cfg, { keepRemoved: true })) put(o.area, otherKey(o));
+    } else for (const it of selectItems(DATA.items, cfg, { keepRemoved: true })) put(it.area, it.id);
+    return g;
+  }
   async function templates(req, res, p, m, u) {
     if (p === '/api/templates' && m === 'GET') {
       const rows = u.role === 'qa' ? await sql`select * from templates order by updated desc` : await sql`select * from templates where lead_id = ${u.id} order by updated desc`;
@@ -294,7 +304,7 @@ export function createApp(deps) {
       });
       return send(res, 200, { id });
     }
-    const mm = p.match(/^\/api\/templates\/(\d+)(\/points|\/finalise|\/reopen|\/log|\/audit)?$/);
+    const mm = p.match(/^\/api\/templates\/(\d+)(\/points|\/finalise|\/reopen|\/log|\/audit|\/remove-areas)?$/);
     if (!mm) throw new HttpErr(404, 'Not found');
     const [t] = await sql`select * from templates where id = ${+mm[1]}`;
     if (!t || (u.role !== 'qa' && t.lead_id !== u.id)) throw new HttpErr(404, 'Template not found');
@@ -343,6 +353,29 @@ export function createApp(deps) {
         await tlog(tx, u, t.id, 'template points changed', { 'points removed': Object.keys(cfg.removed).length, 'company points': cfg.company_items.length });
       });
       return send(res, 200, { ok: true });
+    }
+    if (sub === '/remove-areas' && m === 'POST') {
+      // owner 26 Dec 2026: the lead removes several areas (departments) at once: one confirm, one reason, one transaction.
+      // Same rule as "Remove whole area" (the same removed keys), per area: an area with nothing in scope or already removed
+      // cannot be removed; then NOTHING is removed and the message names it. One trail entry per area.
+      const want = [...new Set((Array.isArray(b.areas) ? b.areas : []).map(String))];
+      if (!want.length) throw new HttpErr(400, 'Choose at least one area to remove.');
+      const unknown = want.filter((a) => !DATA.areas.includes(a)); if (unknown.length) throw new HttpErr(400, `Unknown area: ${unknown.join(', ')}`);
+      const reason = str(b.reason, 500); if (!reason) throw new HttpErr(400, 'A reason is required to remove the areas.');
+      const done = await sql.begin(async (tx) => {
+        const [cur] = await tx`select config, status from templates where id = ${t.id} for update`;
+        if (!cur || cur.status !== 'with_lead') throw new HttpErr(409, 'This template is finalised: re-open it (with a reason) to change its points.');
+        const keys = areaKeys(cur.config); const removed = { ...(cur.config.removed || {}) };
+        const name = (a) => AREA_NAMES[a] || a;
+        const bad = want.map((a) => { const xs = keys.get(a) || []; return !xs.length ? `${name(a)} (nothing in scope)` : xs.every((k) => k in removed) ? `${name(a)} (already removed)` : null; }).filter(Boolean);
+        if (bad.length) throw new HttpErr(409, `Nothing was removed. ${bad.length > 1 ? 'These areas cannot' : 'This area cannot'} be removed: ${bad.join(', ')}.`);
+        const out = want.map((a) => { const add = keys.get(a).filter((k) => !(k in removed)); for (const k of add) removed[k] = reason; return { area: a, name: name(a), n: add.length }; });
+        const cfg = cleanConfig({ ...cur.config, removed });
+        await tx`update templates set config = ${sql.json(cfg)}, data_version = ${DATA.version}, updated = now(), updated_by = ${u.login} where id = ${t.id}`;
+        for (const x of out) await tlog(tx, u, t.id, 'area removed', { area: x.name, reason, 'points removed': x.n });
+        return { removed: cfg.removed, areas: out };
+      });
+      return send(res, 200, { ok: true, ...done });
     }
     if (sub === '/finalise' && m === 'POST') {
       // owner 13 Dec 2026 (2nd rule): finalising IS creating the internal audit (lead = the template's lead, not started).
