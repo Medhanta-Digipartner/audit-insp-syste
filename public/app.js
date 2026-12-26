@@ -52,12 +52,17 @@ const growObs = typeof ResizeObserver === 'function' ? new ResizeObserver((list)
 function grow(t) { t.classList.add('grow'); t.addEventListener('input', () => fitText(t)); growObs?.observe(t); }
 // routeSeq: a page that is still loading when the person opens another page never draws over the new one (UI revamp
 // 13 Dec: the slow home list used to replace a page opened right after sign-in). Its late answers are dropped.
+// D57 (26 Dec): checked after EVERY wait of a GET (the answer's headers AND its body): an answer whose body was still
+// being read when the person moved on used to come back to the old page, whose NEXT call then counted as the new
+// page's and drew the old page over the new one. route() checks its own number after each of its waits too.
 let routeSeq = 0;
+const never = () => new Promise(() => {}); // the page that asked is gone: its code stops here and draws nothing
 export async function call(method, url, body) {
-  const seq = routeSeq;
+  const seq = routeSeq; const stale = () => seq !== routeSeq && method === 'GET';
   const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'mac' }, body: body ? JSON.stringify(body) : undefined });
-  if (seq !== routeSeq && method === 'GET') return new Promise(() => {}); // the page that asked is gone
+  if (stale()) return never();
   const j = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
+  if (stale()) return never();
   if (r.status === 401 && url !== '/api/login') { if (ME) ended = true; ME = null; keepNext(location.hash); location.hash = '#/login'; throw new Error('Please log in'); }
   if (!r.ok) throw Object.assign(new Error(j?.error || 'Error ' + r.status), { status: r.status });
   return j;
@@ -82,11 +87,12 @@ async function loadData() {
   BYID = new Map(DATA.items.map((x) => [x.id, x]));
 }
 async function route() {
-  routeSeq++;
+  const seq = ++routeSeq; const gone = () => seq !== routeSeq; // D57: a newer route() runs: this one stops
   const hash = location.hash || '#/';
   const [, view, id] = hash.match(/^#\/([a-z]*)\/?([^/?]*)/) || [];
   if (view !== 'login' && !ME) {
     try { ME = await call('GET', '/api/me'); } catch { return; }
+    if (gone()) return;
     ended = false;
     // back from Medhanta sign-in: open the page that was asked for before
     if (!view) { const nx = takeNext(); if (nx !== '#/') { location.hash = nx; return; } }
@@ -105,7 +111,7 @@ async function route() {
   window.scrollTo(0, 0);
   try {
     if (view === 'login') return await viewLogin();
-    await loadData();
+    await loadData(); if (gone()) return;
     if (FIELD) return await fieldRoute(view, id); // its own few pages; the server checks every step as always
     if (view === 'template') return await viewTemplate(id);
     if (view === 'audit') return await viewAudit(id);
@@ -122,6 +128,7 @@ async function route() {
     if (view === 'item') return await viewItem(decodeURIComponent(id));
     return await viewHome();
   } catch (e) {
+    if (gone()) return; // a late error of a page the person already left
     // one place for every page (ACL re-test 9 Dec): a refused / unknown page never hangs; the old page is cleared first
     if (e.status === 403 || e.status === 404) {
       $app.replaceChildren(h('div', { class: 'panel' }, h('h1', {}, 'Not found or not yours'), h('p', { class: 'muted' }, 'This page does not exist or is not part of your work. Taking you to your home page…')));
