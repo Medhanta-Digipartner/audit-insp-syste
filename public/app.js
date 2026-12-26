@@ -29,8 +29,27 @@ export function h(tag, attrs = {}, ...kids) {
     else e.setAttribute(k, v === true ? '' : v);
   }
   for (const k of kids.flat(9)) if (k != null && k !== false) e.append(k instanceof Node ? k : String(k));
+  if (tag === 'textarea') grow(e);
   return e;
 }
+// Text boxes grow with their text (D56, owner 26 Dec 2026: the risk table cut the AI text off after 3 lines). Every
+// textarea made with h() fits its whole text, no inner scrollbar: when it is first shown, when its width changes (phone
+// turned, a hidden part opened), after the page fills it (AI suggestion rows are new boxes) and while typing. The CSS
+// min-height stays the smallest size; no resize handle (dragging it smaller would hide text again).
+function fitText(t) {
+  if (!t.isConnected || !t.clientWidth) return; // not shown yet: the observer fits it once it has a width
+  const se = document.scrollingElement; const y = se?.scrollTop;
+  t.style.height = 'auto'; const border = t.offsetHeight - t.clientHeight;
+  t.style.height = t.scrollHeight + border + 'px';
+  if (se && se.scrollTop !== y) se.scrollTop = y; // shrinking to 'auto' for a moment must not move the page
+}
+const growObs = typeof ResizeObserver === 'function' ? new ResizeObserver((list) => {
+  for (const { target: t } of list) {
+    if (!t.isConnected) { growObs.unobserve(t); continue; }
+    if (t.clientWidth && t.clientWidth !== t._fitW) { t._fitW = t.clientWidth; requestAnimationFrame(() => fitText(t)); } // next frame: no observer loop
+  }
+}) : null;
+function grow(t) { t.classList.add('grow'); t.addEventListener('input', () => fitText(t)); growObs?.observe(t); }
 // routeSeq: a page that is still loading when the person opens another page never draws over the new one (UI revamp
 // 13 Dec: the slow home list used to replace a page opened right after sign-in). Its late answers are dropped.
 let routeSeq = 0;
