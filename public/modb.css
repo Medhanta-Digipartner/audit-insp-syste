@@ -20,6 +20,8 @@
 .obs-resp { align-items: start; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line-strong); }
 .obs-resp .wide { grid-column: 1 / -1; }
 .obs-resp textarea:disabled, .obs-resp input:disabled { background: #fbf8f5; color: var(--fg); }
+.obs-ro .kv dd { white-space: pre-wrap; }
+.obs-ro .kv { grid-template-columns: 170px 1fr; }
 .modb-repeat { margin-top: 6px; color: var(--warn); }
 .capa-box { margin-top: 12px; padding: 10px 12px; background: var(--brand-softer); border: 1px solid var(--brand-soft); border-radius: 10px; display: grid; gap: 4px; }
 .capa-box .row { gap: 8px; align-items: center; }
@@ -88,10 +90,13 @@ table.modb-table input[type=text] { width: 100%; }
   table.modb-table.stack td.num { text-align: left; }
   .gap-table.stack td.gap-text { grid-column: 1 / -1; }
   .gap-charts { grid-template-columns: 1fr; }
+  .gap-tiles { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .gap-tiles .tile { padding: 8px 10px; } .gap-tiles .tile .tn { font-size: 22px; } .gap-tiles .tile .tl { font-size: 12px; }
   .gap-crow { grid-template-columns: 96px 1fr 70px; font-size: 12.5px; }
   .gap-table td.gap-text { min-width: 0; max-width: none; }
   .obs-h { flex-wrap: wrap; }
   .modb-risk { grid-template-columns: 1fr; }
+  .obs-ro .kv { grid-template-columns: 1fr; gap: 2px; } .obs-ro .kv dd { margin-bottom: 6px; }
   .extrep { padding: 10px; }
   .extrep th { width: 110px; }
   .gap-filters select, .gap-filters input[type=date] { flex: 1 1 40%; }

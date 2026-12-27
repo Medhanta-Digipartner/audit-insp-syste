@@ -239,6 +239,8 @@ function obsCard(a, x, o, edit, reload) {
     h('div', { class: 'small muted' }, [x.department && 'Department: ' + x.department, x.area && 'GMP area: ' + (AREA_NAMES_B[x.area] || x.area), x.sop_ref && 'SOP / reference: ' + x.sop_ref,
       x.response_due && 'Response due: ' + fmtDay(x.response_due)].filter(Boolean).join(' · ')),
     x.repeat.length ? h('div', { class: 'small modb-repeat' }, 'Seen before: ', x.repeat.map((r, i) => [i ? '; ' : '', h('a', { href: '#/external/' + r.audit_id }, `${r.title} (obs. ${r.no}, ${fmtDay(r.date)})`)])) : null,
+    !edit ? h('div', { class: 'obs-resp obs-ro' }, kv([['Root cause', x.root_cause], ['Correction', x.correction], ['Corrective action', x.corrective], ['Preventive action', x.preventive],
+      ['TCD in the report', fmtDay(x.tcd)], ['Owner in the report', x.owner_name], ['Evidence', x.evidence]]), !x.root_cause && !x.corrective ? h('p', { class: 'small muted' }, 'Not answered yet.') : null) :
     h('div', { class: 'fieldgrid obs-resp' }, boxes.root_cause, boxes.correction, boxes.corrective, boxes.preventive,
       field('Target completion date (TCD)', tcd), h('div', { class: 'f' }, h('span', {}, 'Owner'), personPicker({ list: owner, one: true, linked: a.people_linked, label: 'Find the owner…', disabled: !edit })), boxes.evidence),
     edit ? h('div', { class: 'row modb-gap' }, a.ai ? draft : null, save, checked, m) : null,
