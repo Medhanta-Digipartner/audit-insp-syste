@@ -6,6 +6,8 @@ import { setServerTime, serverNow } from './clock.js';
 import { viewFlowAudit, viewTrail, viewTeam, viewAssistant, viewRun, viewClosing } from './flow.js'; // internal audit flow (owner 29 Nov 2026; roles, Audit Assistant, closing 9 Dec)
 import { askConfirm, tell, askText, pageHead, stepper, taskCards, section, listRow, pill, req, backLink, moreMenu } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 import { fieldRoute } from './field.js'; // field mode: phone screens at /field (owner 16 Dec 2026)
+import { viewSchedule } from './schedule.js'; // internal audit schedule (owner 27 Dec 2026, D58)
+import { viewQuals } from './quals.js'; // auditor qualification (owner 27 Dec 2026, D60)
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
@@ -98,7 +100,7 @@ async function route() {
     if (!view) { const nx = takeNext(); if (nx !== '#/') { location.hash = nx; return; } }
   }
   // pages per role (select.js ROLE_PAGES, same rule on the server): a hidden page sends the person to his own work
-  const PAGE = { template: 'templates', definitions: 'definitions', item: 'item', ask: 'ask', fix: 'fix', team: 'team', account: 'account' };
+  const PAGE = { template: 'templates', definitions: 'definitions', item: 'item', ask: 'ask', fix: 'fix', team: 'team', account: 'account', schedule: 'schedule', quals: 'quals' };
   // need to know (ACL test 9 Dec): print, closing and Audit Assistant pages = HoD + final approver (owner 14 Dec: an auditor
   // also gets the Audit Assistant page and his own run reports, his points only); a lead auditor makes no new
   // templates (his are on his home). The page is cleared before any redirect so old content never flashes.
@@ -126,6 +128,9 @@ async function route() {
     if (view === 'fix') return await viewFix();
     if (view === 'account') return await viewAccount();
     if (view === 'item') return await viewItem(decodeURIComponent(id));
+    if (view === 'schedule') return await viewSchedule(id);
+    if (view === 'quals') return await viewQuals(id);
+    if (SECTIONS.some(([v]) => v === view && v !== '')) return viewSection(view); // External / Vendor / Gap assessment (part B)
     return await viewHome();
   } catch (e) {
     if (gone()) return; // a late error of a page the person already left
@@ -137,10 +142,32 @@ async function route() {
     $app.replaceChildren(h('p', { class: 'err' }, e.message));
   }
 }
+// Owner 27 Dec 2026 (D58): CLEAR has four main sections in the top bar; today's screens are Internal audit, which gets
+// sub-tabs Audits · Schedule · Auditor qualification. External audit, Vendor audit and Gap assessment are their own routes.
+export const SECTIONS = [['', 'Internal audit'], ['external', 'External audit'], ['vendor', 'Vendor audit'], ['gaps', 'Gap assessment']];
+const OUTSIDE = new Set(['definitions', 'ask', 'fix', 'team', 'account', 'item', 'login']); // pages of no section
+const sectionOf = (view) => (OUTSIDE.has(view) ? null : SECTIONS.find(([v]) => v && v === view)?.[0] ?? '');
+function viewSection(view) {
+  const label = SECTIONS.find(([v]) => v === view)[1];
+  $app.replaceChildren(pageHead(label, null), h('div', { class: 'panel' }, h('p', { class: 'muted' }, `${label} is being set up.`)));
+}
+function drawSections(view) {
+  const $s = document.getElementById('sections'); const $sub = document.getElementById('subnav');
+  if (!$s || !$sub) return;
+  if (!ME || FIELD) { $s.replaceChildren(); $sub.replaceChildren(); $sub.hidden = true; return; }
+  const sec = sectionOf(view);
+  $s.replaceChildren(...SECTIONS.map(([v, l]) => h('a', { href: '#/' + v, class: sec === v ? 'on' : '', ...(sec === v ? { 'aria-current': 'page' } : {}) }, l)));
+  $sub.hidden = sec !== '';
+  if (sec !== '') { $sub.replaceChildren(); return; }
+  const home = { qa: 'Templates & audits', lead: 'My audits', approver: 'Audits to close' }[ME.role] || 'My audits';
+  const tab = view === 'schedule' ? 'schedule' : view === 'quals' ? 'quals' : '';
+  $sub.replaceChildren(h('div', { class: 'subnav-in' }, [['', home], ['schedule', 'Schedule'], ['quals', 'Auditor qualification']]
+    .map(([v, l]) => h('a', { href: '#/' + v, class: tab === v ? 'on' : '', ...(tab === v ? { 'aria-current': 'page' } : {}) }, l))));
+}
 function drawNav(view) {
+  drawSections(view);
   if (!ME) { $nav.replaceChildren(); return; }
   const a = (href, label, v) => h('a', { href, class: view === v ? 'on' : '' }, label);
-  const home = { qa: 'Templates & audits', lead: 'My audits', approver: 'Audits to close' }[ME.role] || 'My work';
   if (FIELD) { // field mode: my work, the way to full CLEAR, log out
     $nav.replaceChildren(a('#/', 'My work', ''), h('a', { href: '/' }, 'Full CLEAR'), h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out'));
     return;
@@ -149,7 +176,7 @@ function drawNav(view) {
     .filter(([, , v]) => pageOn(v)).map(([hr, l, v]) => a(hr, l, v));
   const me = a('#/account', ME.name || ME.login, 'account'); me.classList.add('me');
   me.dataset.i = (ME.name || ME.login || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
-  $nav.replaceChildren(a('#/', home, ''), ...items, me,
+  $nav.replaceChildren(...items, me, // home = the Internal audit section (D58)
     h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out'));
 }
 let skipNext = false;
@@ -470,6 +497,10 @@ async function viewTemplate(id) {
   // opens in VIEW mode; "Edit template" switches to edit (a new one starts in edit).
   const isNew = !id || id === 'new'; const isLead = ME.role === 'lead'; const status = t.status || 'final';
   let edit = isNew;
+  // made from a planned audit of the schedule (D58): #/template/new?s=<entry id> fills the name and the lead auditor
+  const fromSched = isNew && qa() ? (location.hash.match(/[?&]s=(\d+)/) || [])[1] : null;
+  const sched = fromSched ? await call('GET', '/api/schedule/' + fromSched) : null;
+  if (sched) { t.name = `Internal audit – ${sched.department} – ${new Date(sched.planned_date + 'T00:00:00').toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}`; t.lead_id = sched.lead_id; }
   const T = qa() ? await call('GET', '/api/team') : { people: [], sites: [] };
   const siteSel = siteSelect([...(T.sites || []), ...(t.site ? [t.site] : [])], t.site, '—');
   const leads = T.people.filter((p) => p.role === 'lead');
@@ -497,7 +528,7 @@ async function viewTemplate(id) {
       if (!name.value.trim()) { name.focus(); name.setAttribute('aria-invalid', 'true'); nameErr.textContent = 'Template name required: type a name first.'; throw new Error('Template name required: type a name first.'); } // owner 9 Dec: mandatory
       if (!leadSel.value) { leadSel.focus(); leadSel.setAttribute('aria-invalid', 'true'); leadErr.textContent = 'Lead auditor required: choose the lead auditor.'; throw new Error('Lead auditor required: choose the lead auditor first.'); } // owner 14 Dec: mandatory
       const { removed, company_items, ...shell } = cfg;
-      const payload = { name: name.value.trim(), config: shell, site: siteSel.value, lead: leadSel.value };
+      const payload = { name: name.value.trim(), config: shell, site: siteSel.value, lead: leadSel.value, ...(sched && isNew ? { schedule_id: sched.id } : {}) };
       if (!isNew) await call('PUT', '/api/templates/' + id, payload);
       else { const r = await call('POST', '/api/templates', payload); id = String(r.id); history.replaceState(null, '', '#/template/' + id); }
       dirty = false; return viewTemplate(id);

@@ -11,6 +11,7 @@ import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLE
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
   byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine, FIELD } from './app.js';
 import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu, req } from './ui.js'; // UI revamp (owner 13 Dec 2026)
+import { qualNote } from './quals.js'; // auditor qualification warning in the team assignment (D60)
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
 const SHORT = { 'Partially compliant': 'Partially', 'Conditionally compliant': 'Conditionally', 'Not compliant': 'Not compliant', Compliant: 'Compliant', 'N/A': 'N/A' };
@@ -559,7 +560,9 @@ export async function viewFlowAudit(a) {
     const warn = {}; // red line under an area that cannot be verified / re-verified (same rule code as the server: assignGaps)
     const draft = () => ({ ...flow, areas: Object.fromEntries(Object.entries(sel).map(([ar, s]) => [ar, Object.fromEntries(Object.entries(s).map(([k, x]) => [k, ['answerer', 'verifier', 'reverifier'].includes(k) ? (x.value || null) : x.value]))])) });
     const recheck = () => { const g = new Map(assignGaps(draft(), lines, answers, VER).map((x) => [x.area, x]));
-      for (const ar of areas) { const x = g.get(ar); warn[ar].hidden = !x; warn[ar].firstChild.textContent = x ? gapText(x) : ''; } return [...g.values()]; };
+      for (const ar of areas) { const x = g.get(ar); warn[ar].hidden = !x; warn[ar].firstChild.textContent = x ? gapText(x) : ''; }
+      qualNote(qw, Object.values(sel).flatMap((x) => [x.answerer.value, x.verifier.value, x.reverifier.value])); return [...g.values()]; };
+    const qw = h('div', { class: 'qualwarn', role: 'status' }); // D60: people picked who are not qualified as auditors (a warning, not a block)
     for (const ar of areas) {
       const e = flow.areas?.[ar] || {}; const dept = deptSel(e.dept), vdept = deptSel(e.vdept), rdept = deptSel(e.rdept);
       sel[ar] = { dept, vdept, rdept, answerer: pick(e.answerer, dept), verifier: pick(e.verifier, vdept), reverifier: pick(e.reverifier, rdept) };
@@ -580,7 +583,7 @@ export async function viewFlowAudit(a) {
     return h('details', { class: 'panel', open: a.lead_view || !Object.keys(flow.areas || {}).length }, h('summary', {}, h('b', {}, 'Assign people and departments')),
       h('p', { class: 'small muted' }, 'Four-eyes rule: the auditor, the verifier and the re-verifier must be three different people. Leave Verifier / Re-verifier empty to let another person on the team of that area do it (its auditor, or the auditor of one of its points). ',
         T.departments.length ? '' : 'Add departments on the Team page.'),
-      h('div', { class: 'asgwrap' }, tb), h('div', { class: 'row', style: 'margin-top:12px' }, save, err));
+      h('div', { class: 'asgwrap' }, tb), qw, h('div', { class: 'row', style: 'margin-top:12px' }, save, err));
   }
 
   // header: details (HoD can edit while open: lead auditor + site from lists); Audit Assistant, closing, re-open

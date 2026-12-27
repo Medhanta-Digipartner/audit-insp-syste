@@ -22,6 +22,8 @@ import { ConnectionOff, KINDS, isUuid } from './core-links.js';
 import { pdfInWorker } from './pdf-worker.js';
 import { aiConfig, aiPost } from './ai.js';
 import { autoAssistant, allPoints, runReport, RUN_ORDER } from './auto.js';
+import { qualsApi } from './quals.js'; // auditor qualification (owner 27 Dec 2026, D60)
+import { scheduleApi } from './schedule.js'; // internal audit schedule (owner 27 Dec 2026, D58)
 
 export const PRODUCT = 'Medhanta CLEAR'; // owner 20 Nov 2026; product key stays 'audit'
 
@@ -237,6 +239,8 @@ export function createApp(deps) {
     return rows;
   }
   const depts = async () => (await sql`select name from departments order by name`).map((r) => r.name);
+  const QUALS = qualsApi({ sql, holders, tide: deps.tide || { linked: false, training: async () => [] }, links, HttpErr, str });
+  const SCHED = scheduleApi({ sql, holders, quals: QUALS, depts, HttpErr, str });
 
   // ---------- trail (insert-only) ----------
   const trail = (db, u, auditId, key, action, from, to, detail = {}) => db`insert into audit_trail (user_id, user_name, user_login, action, object_type, object_id, line_key, from_state, to_state, detail)
@@ -300,6 +304,7 @@ export function createApp(deps) {
         const [r] = await tx`insert into templates (name, config, data_version, updated_by, site, lead_id, lead_name, status)
           values (${sh.name}, ${sql.json(sh.cfg)}, ${DATA.version}, ${u.login}, ${sh.site}, ${sh.lead?.id ?? null}, ${sh.lead?.name ?? ''}, ${sh.lead ? 'with_lead' : 'final'}) returning id`;
         await tlog(tx, u, r.id, 'template created', { name: sh.name, ...(sh.lead ? { 'handed to lead auditor': sh.lead.name } : { status: 'final (no lead auditor: all points)' }) });
+        if (b.schedule_id != null) await SCHED.linkTemplate(tx, b.schedule_id, Number(r.id), sh.lead, u); // made from a planned audit (D58)
         return Number(r.id);
       });
       return send(res, 200, { id });
@@ -1055,6 +1060,8 @@ export function createApp(deps) {
     }
     if (p === '/api/templates' || p.startsWith('/api/templates/')) return templates(req, res, p, m, u);
     if (p === '/api/team' || p.startsWith('/api/team/')) return team(req, res, p, m, u);
+    if (p === '/api/schedule' || p.startsWith('/api/schedule/')) return send(res, 200, await SCHED.route(p, m, u, () => readBody(req, 20_000), url)); // D58
+    if (p === '/api/quals' || p.startsWith('/api/quals/')) return send(res, 200, await QUALS.route(p, m, u, () => readBody(req, 50_000))); // D60
     if (p === '/api/products' && m === 'GET') return send(res, 200, { products: await AUTO.products(PHOST) }); // the databases the Audit Assistant reads here
 
     // audits

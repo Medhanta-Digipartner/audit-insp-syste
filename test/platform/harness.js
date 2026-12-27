@@ -84,7 +84,10 @@ export async function startPlatform(prefix) {
   await qmsSu`select platform.set_link('audit_app', array['document_text_v1'], true, 'CC-A3', 'audit reads the QMS documents in force (SOP finder)')`;
   // owner 14 Dec 2026: the QMS CAPAs filed from the CAPAs CLEAR sent (manifest read qms capa_v1)
   await qmsSu`select platform.set_link('audit_app', array['capa_v1'], true, 'CC-A4', 'audit reads the QMS CAPAs of its audits')`;
-  Object.assign(process.env, { AUDIT_DATABASE_URL: `${APP}/audit`, IDENTITY_DATABASE_URL: `${APP}/identity`, MASTER_DATA_DATABASE_URL: `${APP}/master_data`, QMS_DATABASE_URL: `${APP}/qms`,
+  // owner 27 Dec 2026 (D60): auditor qualification reads TIDE's training records (manifest read recruitment training_v1)
+  const tideSu = su('recruitment');
+  await tideSu`select platform.set_link('audit_app', array['training_v1'], true, 'CC-A7', 'audit reads TIDE training records (auditor qualification)')`;
+  Object.assign(process.env, { AUDIT_DATABASE_URL: `${APP}/audit`, IDENTITY_DATABASE_URL: `${APP}/identity`, MASTER_DATA_DATABASE_URL: `${APP}/master_data`, QMS_DATABASE_URL: `${APP}/qms`, RECRUITMENT_DATABASE_URL: `${APP}/recruitment`,
     OIDC_ISSUER: core.issuer, OIDC_CLIENT_SECRET: core.secret, OIDC_REDIRECT_URI: 'http://placeholder/cb', COOKIE_SECURE: 'false', SITE_NAME: 'Pune plant' });
   // the redirect URI needs the port: start, then point the client at it
   const { start } = await import('../../server.js');
@@ -162,7 +165,7 @@ export async function startPlatform(prefix) {
   }
   async function close() {
     app?.auto?.stopWatcher(); server?.close(); coreSrv.close();
-    await idSu.end(); await mdSu.end(); await auditSu.end(); await qmsSu.end();
+    await idSu.end(); await mdSu.end(); await auditSu.end(); await qmsSu.end(); await tideSu.end();
   }
-  return { base, deps, server, app, idSu, mdSu, auditSu, qmsSu, applied, ids, person, browser, as, grant, setActive, qmsAccept, close };
+  return { base, deps, server, app, idSu, mdSu, auditSu, qmsSu, tideSu, applied, ids, person, browser, as, grant, setActive, qmsAccept, close };
 }

@@ -136,12 +136,14 @@ export const canSeeContent = (user) => user?.role !== 'lead';
 // templates = template list / builder (HoD: shell + create audits; lead: the templates handed to him, their points + finalise); item = a library clause page (goes with Definitions).
 // soplib (owner 9 Dec): no page; the old SOP finder route and the SOP library API (HoD). Everyone who may answer a point has
 // its "Pull corresponding SOPs" button (rule on the server: flowCan answer).
+// schedule + quals (owner 27 Dec 2026, D58 / D60): the internal audit schedule and auditor qualification are seen by every
+// role; only the HoD changes them (rule on the server).
 export const ROLE_PAGES = {
-  qa: ['home', 'templates', 'definitions', 'item', 'ask', 'fix', 'soplib', 'team', 'account'],
-  lead: ['home', 'templates', 'team', 'account'],
-  member: ['home', 'definitions', 'item', 'ask', 'fix', 'account'],
-  approver: ['home', 'definitions', 'item', 'ask', 'account'],
-  viewer: ['home', 'account'],
+  qa: ['home', 'templates', 'definitions', 'item', 'ask', 'fix', 'soplib', 'team', 'account', 'schedule', 'quals'],
+  lead: ['home', 'templates', 'team', 'account', 'schedule', 'quals'],
+  member: ['home', 'definitions', 'item', 'ask', 'fix', 'account', 'schedule', 'quals'],
+  approver: ['home', 'definitions', 'item', 'ask', 'account', 'schedule', 'quals'],
+  viewer: ['home', 'account', 'schedule', 'quals'],
 };
 export const canUse = (user, page) => (ROLE_PAGES[user?.role] || ROLE_PAGES.member).includes(page);
 // owner 13 Dec 2026: ONLY the lead auditor of the audit assigns its team and starts it (not the HoD, not another lead)
