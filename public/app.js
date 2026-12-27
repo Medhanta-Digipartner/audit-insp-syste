@@ -8,6 +8,9 @@ import { askConfirm, tell, askText, pageHead, stepper, taskCards, section, listR
 import { fieldRoute } from './field.js'; // field mode: phone screens at /field (owner 16 Dec 2026)
 import { viewSchedule } from './schedule.js'; // internal audit schedule (owner 27 Dec 2026, D58)
 import { viewQuals } from './quals.js'; // auditor qualification (owner 27 Dec 2026, D60)
+import { viewExternal, viewExtReport } from './external.js'; // part B (owner 27 Dec 2026, D59 / D61): External audit, Vendor audit, Gap assessment
+import { viewVendor, viewSupplier, viewVendorAudit } from './vendor.js';
+import { viewGaps } from './gaps.js';
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
@@ -107,7 +110,7 @@ async function route() {
   const full = ME && (ME.role === 'qa' || ME.role === 'approver' || ME.role === 'viewer');
   // viewer (audit.view, lead 10 Dec): closed audits only, through the closing summary, the report (print) and exports
   if (!FIELD && ME?.role === 'viewer' && ['audit', 'trail'].includes(view) && id) { $app.replaceChildren(); location.hash = '#/closing/' + id; return; }
-  const away = !FIELD && ME && ((PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full && !(ME.role === 'member' && ['assistant', 'run'].includes(view))));
+  const away = !FIELD && ME && ((view !== 'login' && sectionOf(view) && !sectionOn(sectionOf(view))) || (PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full && !(ME.role === 'member' && ['assistant', 'run'].includes(view))));
   if (away) { $app.replaceChildren(); location.hash = ['closing', 'assistant', 'run', 'print'].includes(view) && id && ME.role !== 'lead' ? '#/audit/' + id : '#/'; return; }
   drawNav(view); licNoted = false;
   window.scrollTo(0, 0);
@@ -130,7 +133,14 @@ async function route() {
     if (view === 'item') return await viewItem(decodeURIComponent(id));
     if (view === 'schedule') return await viewSchedule(id);
     if (view === 'quals') return await viewQuals(id);
-    if (SECTIONS.some(([v]) => v === view && v !== '')) return viewSection(view); // External / Vendor / Gap assessment (part B)
+    // part B (D59, D61): the server checks every right; these pages show what the person may see
+    if (view === 'external') return await viewExternal(id);
+    if (view === 'extreport') return await viewExtReport(id);
+    if (view === 'vendor') return await viewVendor();
+    if (view === 'supplier') return await viewSupplier(id);
+    if (view === 'vaudit') return await viewVendorAudit(id);
+    if (view === 'gaps') return await viewGaps();
+    if (!ME.role) { $app.replaceChildren(); location.hash = '#/' + (firstSection() ?? 'account'); return; } // only part-B rights: that section is the home
     return await viewHome();
   } catch (e) {
     if (gone()) return; // a late error of a page the person already left
@@ -146,17 +156,19 @@ async function route() {
 // sub-tabs Audits · Schedule · Auditor qualification. External audit, Vendor audit and Gap assessment are their own routes.
 export const SECTIONS = [['', 'Internal audit'], ['external', 'External audit'], ['vendor', 'Vendor audit'], ['gaps', 'Gap assessment']];
 const OUTSIDE = new Set(['definitions', 'ask', 'fix', 'team', 'account', 'item', 'login']); // pages of no section
-const sectionOf = (view) => (OUTSIDE.has(view) ? null : SECTIONS.find(([v]) => v && v === view)?.[0] ?? '');
-function viewSection(view) {
-  const label = SECTIONS.find(([v]) => v === view)[1];
-  $app.replaceChildren(pageHead(label, null), h('div', { class: 'panel' }, h('p', { class: 'muted' }, `${label} is being set up.`)));
-}
+// detail pages of the part-B sections (D59, D61) light up their section
+const SECTION_OF = { external: 'external', extreport: 'external', vendor: 'vendor', supplier: 'vendor', vaudit: 'vendor', gaps: 'gaps' };
+const sectionOf = (view) => (OUTSIDE.has(view) ? null : SECTION_OF[view] ?? '');
+// which sections the person may open: Internal audit = any internal audit role; the other three = ME.sections from the
+// server (src/external.js sectionRights, the same rule the server checks)
+const sectionOn = (v) => (v === '' ? !!ME?.role : !!ME?.sections?.[v]);
+const firstSection = () => { const S = ME?.sections || {}; return ME?.role ? '' : S.external_manage ? 'external' : S.vendor_manage ? 'vendor' : ['gaps', 'external', 'vendor'].find((v) => S[v]) ?? null; };
 function drawSections(view) {
   const $s = document.getElementById('sections'); const $sub = document.getElementById('subnav');
   if (!$s || !$sub) return;
   if (!ME || FIELD) { $s.replaceChildren(); $sub.replaceChildren(); $sub.hidden = true; return; }
   const sec = sectionOf(view);
-  $s.replaceChildren(...SECTIONS.map(([v, l]) => h('a', { href: '#/' + v, class: sec === v ? 'on' : '', ...(sec === v ? { 'aria-current': 'page' } : {}) }, l)));
+  $s.replaceChildren(...SECTIONS.filter(([v]) => sectionOn(v)).map(([v, l]) => h('a', { href: '#/' + v, class: sec === v ? 'on' : '', ...(sec === v ? { 'aria-current': 'page' } : {}) }, l)));
   $sub.hidden = sec !== '';
   if (sec !== '') { $sub.replaceChildren(); return; }
   const home = { qa: 'Templates & audits', lead: 'My audits', approver: 'Audits to close' }[ME.role] || 'My audits';

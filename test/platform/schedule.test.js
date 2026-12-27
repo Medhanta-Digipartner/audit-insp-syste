@@ -145,6 +145,8 @@ test('browser: month calendar, details, year grid, list (1440 px and 390 px)', {
     const { pg, ctx } = await as('lead', { width: 1440, height: 900 });
     await pg.goto(base + '/#/schedule'); await pg.waitForSelector('.cal');
     assert.equal(await pg.locator('button:has-text("+ Plan an audit")').count(), 0);
+    // a lead auditor has no External / Vendor / Gap rights: only the Internal audit tab
+    assert.deepEqual(await pg.locator('nav.sections a').allTextContents(), ['Internal audit']);
     await ctx.close();
     assert.deepEqual(errs, []);
   } finally { await br.close(); if (off.length) await P.idSu`update employee set active = true where id = any(${off}::uuid[])`; }

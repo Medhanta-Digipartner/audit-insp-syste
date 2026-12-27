@@ -2,7 +2,8 @@
 
 The release lead applies these to the platform's `apps/audit/manifest.json` (this repository cannot change it).
 
-1. New read: TIDE's training records (auditor qualification). The platform's apply then sets
+1. New read: TIDE's training records (auditor qualification). With the read in the manifest AND the link in the
+   site's config (`customers/<site>.yaml`, `links: audit: recruitment: [training_v1]`), the platform's apply sets
    `RECRUITMENT_DATABASE_URL` for CLEAR and switches the link on (`platform.set_link('audit_app', array['training_v1'], ...)`
    in the recruitment database). Without it CLEAR works standalone: test results are recorded in CLEAR.
 

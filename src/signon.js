@@ -10,6 +10,10 @@ export const PERMISSIONS = {
   'audit.audit.verify': 'Audit team: verify and re-verify audit points (verifier, re-verifier)',
   'audit.audit.close': 'Final approver: approve or reject the closure of audits',
   'audit.view': 'View closed audits',
+  // Part B (owner 27 Dec 2026, D59 / D61): the External audit, Vendor audit and Gap assessment sections
+  'audit.external.manage': 'External audits: record audits and observations, prepare the compliance report, send CAPAs to QMS',
+  'audit.vendor.manage': 'Vendor audits: keep the supplier list, plan and record supplier audits, review supplier responses',
+  'audit.gaps.view': 'Gap assessment: see the summary of gaps from internal and external audits',
 };
 export const CODES = Object.keys(PERMISSIONS);
 // Only this product's known codes count; anything else in the claim is ignored.

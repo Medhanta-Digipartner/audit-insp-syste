@@ -72,8 +72,12 @@ export function coreLinks({ identityUrl, masterDataUrl, qmsUrl }) {
     return read('QMS', async (sql) => (await sql`select capa_number, status, status_text, source_ref from report.capa_v1
       where source_ref = any(${refs}::text[]) order by capa_number`).map((r) => ({ ...r })));
   }
+  // Part B (D59, D61): External / Vendor audit and Gap assessment run their own read-only queries on a linked
+  // provider's report views (qms capa_v1 + capa_extension_v1 + supplier_approval_v1, master data supplier_v1); no link ->
+  // ConnectionOff, a cut link -> ConnectionOff (the caller shows the local values and says so).
+  const raw = (provider, q) => (pools[provider] ? read(provider, q) : Promise.reject(new ConnectionOff(provider)));
   return {
-    holders, documents, capas,
+    holders, documents, capas, raw,
     linked: (kind) => !!pools[kind === 'qms' ? 'QMS' : KINDS[kind].provider],
     status: () => ({ identity: !!pools.identity, master_data: !!pools['master data'], ...(pools.QMS ? { qms: true } : {}) }),
     search: (kind, q) => query(kind, { q }),

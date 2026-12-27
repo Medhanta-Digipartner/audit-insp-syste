@@ -16,11 +16,14 @@ import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { MARKETS, AREA_NAMES, ANSWERS, GRADES, modeOf, auditLines, selectItems, selectPoints, selectOthers, lineStats, answersFor, otherKey,
   FLOW_ANSWERS, NOT_MET, STATES, ROLES, stateOf, assigneeOf, flowCan, flowStats, cleanRisks, riskText, trailDetail,
-  canSeeContent, canAssign, isStarted, canClose, cleanRiskDecisions, rdText, canUse, ROLE_PAGES, assignGaps, roleOf, ROLE_ORDER, ROLE_CODES, riskReview, RISK_LEVELS } from '../public/select.js';
+  canSeeContent, canAssign, isStarted, canClose, cleanRiskDecisions, rdText, canUse, pagesOf, assignGaps, roleOf, ROLE_ORDER, ROLE_CODES, riskReview, RISK_LEVELS } from '../public/select.js';
 import { asPermissions, newVerifier, challengeOf } from './signon.js';
 import { ConnectionOff, KINDS, isUuid } from './core-links.js';
 import { pdfInWorker } from './pdf-worker.js';
 import { aiConfig, aiPost } from './ai.js';
+import { externalApi, sectionRights } from './external.js'; // part B (owner 27 Dec 2026): External audit, Vendor audit, Gap assessment
+import { vendorApi } from './vendor.js';
+import { gapsApi } from './gaps.js';
 import { autoAssistant, allPoints, runReport, RUN_ORDER } from './auto.js';
 import { qualsApi } from './quals.js'; // auditor qualification (owner 27 Dec 2026, D60)
 import { scheduleApi } from './schedule.js'; // internal audit schedule (owner 27 Dec 2026, D58)
@@ -625,6 +628,11 @@ export function createApp(deps) {
   }
   // Audit Assistant (round 3): src/auto.js; the watcher finds running runs again after a restart
   const AUTO = autoAssistant({ sql, AI, aiPost, trail, DATA, auditLines, assigneeOf, stateOf, FLOW_SET: FLOW_ANSWERS.set, GRADES, NOT_MET, riskInput, riskShape, aiRecord, siteName: SITE, HttpErr });
+  // part B (D59, D61): the External audit, Vendor audit and Gap assessment sections (src/external.js, vendor.js, gaps.js)
+  const PART_B = { sql, links, HttpErr, ConnectionOff, readBody, str, aiOn, aiGate, aiStart, aiPost, riskShape, AI, siteName: SITE, productsHost: PHOST_B(),
+    capaLink: (n) => (PHOST_B() ? `https://qms.${PHOST_B()}/#page=record&kind=capa&number=${encodeURIComponent(n)}` : ''), DATA, auditLines, assigneeOf, NOT_MET, AREA_NAMES, lineTitle: (l) => lineTitle(l) };
+  function PHOST_B() { return /^[a-z0-9.-]+$/.test(deps.productsHost || '') ? deps.productsHost : ''; }
+  const EXTERNAL = externalApi(PART_B), VENDOR = vendorApi(PART_B), GAPS = gapsApi(PART_B);
   if (deps.autoWatcher !== false) AUTO.startWatcher();
   // connected products' links + logos: https://<sub>.<PRODUCTS_HOST>/ (server.js: AUDIT_PRODUCTS_HOST, else this app's host minus "audit.")
   const PHOST = /^[a-z0-9.-]+$/.test(deps.productsHost || '') ? deps.productsHost : '';
@@ -1025,7 +1033,7 @@ export function createApp(deps) {
   }
 
   // ---------- routes ----------
-  const PAGE_API = [[/^\/api\/templates(\/|$)/, 'templates'], [/^\/api\/team(\/|$)/, 'team'], [/^\/api\/ask$/, 'ask'], [/^\/api\/fix(\/|$)/, 'fix'], [/^\/api\/sops(\/|$)/, 'soplib'], [/^\/api\/sop$/, 'soplib']];
+  const PAGE_API = [[/^\/api\/templates(\/|$)/, 'templates'], [/^\/api\/schedule(\/|$)/, 'schedule'], [/^\/api\/quals(\/|$)/, 'quals'], [/^\/api\/team(\/|$)/, 'team'], [/^\/api\/ask$/, 'ask'], [/^\/api\/fix(\/|$)/, 'fix'], [/^\/api\/sops(\/|$)/, 'soplib'], [/^\/api\/sop$/, 'soplib']];
   async function api(req, res, url) {
     const p = url.pathname; const m = req.method;
     if (p === '/api/health' && m === 'GET') {
@@ -1046,9 +1054,9 @@ export function createApp(deps) {
     if (!u) throw new HttpErr(401, 'Please log in');
     for (const [re, pg] of PAGE_API) if (re.test(p) && !canUse(u, pg)) throw new HttpErr(403, 'This is not part of your role.');
     if (p === '/api/me') {
-      return send(res, 200, { id: u.id, role: u.role, dept: '', email: u.login, login: u.login, name: u.name, company: u.company, pages: ROLE_PAGES[u.role] || ROLE_PAGES.member,
+      return send(res, 200, { id: u.id, role: u.role, dept: '', email: u.login, login: u.login, name: u.name, company: u.company, pages: pagesOf(u),
         ask: aiOn('ask') && canUse(u, 'ask'), fix: aiOn('fix') && canUse(u, 'fix'), risk: aiOn('risk'), auto: AUTO.on(), sop: aiOn('sop'), data_version: DATA.version, mode: 'platform', permissions: u.permissions,
-        links: links ? links.status() : { identity: false, master_data: false } });
+        links: links ? links.status() : { identity: false, master_data: false }, sections: sectionRights(u) });
     }
     if (p === '/api/password' && m === 'POST') throw new HttpErr(404, 'Passwords are managed in Medhanta.');
     // pickers (one-person audits of the HoD): read live through the views; "connection off" when cut
@@ -1063,6 +1071,10 @@ export function createApp(deps) {
     if (p === '/api/schedule' || p.startsWith('/api/schedule/')) return send(res, 200, await SCHED.route(p, m, u, () => readBody(req, 20_000), url)); // D58
     if (p === '/api/quals' || p.startsWith('/api/quals/')) return send(res, 200, await QUALS.route(p, m, u, () => readBody(req, 50_000))); // D60
     if (p === '/api/products' && m === 'GET') return send(res, 200, { products: await AUTO.products(PHOST) }); // the databases the Audit Assistant reads here
+    // part B (D59, D61): External audit, Vendor audit, Gap assessment
+    if (p === '/api/external' || p.startsWith('/api/external/')) return send(res, 200, await EXTERNAL(req, res, p, m, u, url));
+    if (p === '/api/vendor' || p.startsWith('/api/vendor/')) return send(res, 200, await VENDOR(req, res, p, m, u, url));
+    if (p === '/api/gaps') return send(res, 200, await GAPS(req, res, p, m, u, url));
 
     // audits
     if (p === '/api/audits' && m === 'GET') {

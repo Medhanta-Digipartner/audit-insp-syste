@@ -8,3 +8,7 @@ select id, code, name, version, active, null::text as type, now() as read_at, ch
 create view report.product_v1 with (security_barrier) as
 select id, code, name, version, active, null::text as strength, now() as read_at, changed_at as data_as_of from item where kind = 'product';
 revoke all on report.room_v1, report.equipment_v1, report.product_v1 from public;
+-- Part B (D61): core's report.supplier_v1 (master_data 0001), the columns CLEAR reads.
+create view report.supplier_v1 with (security_barrier) as
+select id, code, name, version, active, null::text as address, now() as read_at, changed_at as data_as_of from item where kind = 'supplier';
+revoke all on report.supplier_v1 from public;

@@ -144,8 +144,12 @@ export const ROLE_PAGES = {
   member: ['home', 'definitions', 'item', 'ask', 'fix', 'account', 'schedule', 'quals'],
   approver: ['home', 'definitions', 'item', 'ask', 'account', 'schedule', 'quals'],
   viewer: ['home', 'account', 'schedule', 'quals'],
+  // only External / Vendor audit or Gap assessment rights (D59, D61): no internal audit page; their sections check
+  // their own rights (src/external.js sectionRights)
+  none: ['account'],
 };
-export const canUse = (user, page) => (ROLE_PAGES[user?.role] || ROLE_PAGES.member).includes(page);
+export const pagesOf = (user) => ROLE_PAGES[user?.role] || (user && user.role === null ? ROLE_PAGES.none : ROLE_PAGES.member);
+export const canUse = (user, page) => pagesOf(user).includes(page);
 // owner 13 Dec 2026: ONLY the lead auditor of the audit assigns its team and starts it (not the HoD, not another lead)
 export const canAssign = (user, flow) => user?.role === 'lead' && !!flow && !!flow.lead && flow.lead === user.id;
 // a new internal audit is "not started" (flow.planned) until its lead auditor presses Start; audits made before 13 Dec have
