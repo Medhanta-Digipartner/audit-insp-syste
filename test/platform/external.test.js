@@ -148,7 +148,7 @@ test('standalone: no QMS link = local owner + TCD, no sending', async () => {
   const w = (await C.hod('POST', '/api/external', { agency: 'Customer', audit_type: 'customer', body_name: 'Example Pharma GmbH', date_from: '2026-12-10' })).j.id;
   const o = (await C.hod('POST', `/api/external/${w}/observations`, { text: 'Line clearance checklist not signed by QA for batch B123.', classification: 'minor', department: 'Production', area: 'PACK' })).j.id;
   const d = (await C.hod('GET', '/api/external/' + w)).j;
-  assert.equal(d.title, 'Customer customer audit'); assert.equal(d.observations[0].capa.state, 'unsent');
+  assert.equal(d.title, 'Example Pharma GmbH – customer audit'); assert.equal(d.observations[0].capa.state, 'unsent');
   await P.qmsSu`select platform.set_link('audit_app', array['capa_v1'], true, 'CC-B9', 'test: QMS back')`;
   assert.ok(o);
 });
@@ -171,7 +171,7 @@ test('browser: list, audit page with Draft with AI, report print view (1440 px a
       assert.ok(await pg.locator('.ext-list', { hasText: 'USFDA pre-approval inspection' }).count());
       if (shots) await pg.screenshot({ path: `${shots}/external-list-${tag}.png`, fullPage: true });
       await pg.goto(P.base + '/#/external/' + who); await pg.waitForSelector('.obs-add');
-      if (tag === '1440') {
+      if (tag === '1440') try {
         await pg.locator('.obs-add textarea').fill('Out-of-specification investigation for assay of batch QC-889 closed without a documented root cause and without CAPA.');
         await pg.locator('.obs-add select[name=classification]').selectOption('major');
         await pg.locator('.obs-add select[name=department]').selectOption('Quality Control');
@@ -185,9 +185,9 @@ test('browser: list, audit page with Draft with AI, report print view (1440 px a
         await pg.locator('.obs-card .pickres button', { hasText: 'Omkar Owner' }).first().click();
         await pg.locator('.obs-card button', { hasText: 'Save answer' }).first().click();
         await pg.waitForSelector('.obs-card button:has-text("Mark as checked")');
-      }
+      } catch (e) { if (shots) await pg.screenshot({ path: `${shots}/FAIL-external.png`, fullPage: true }); throw new Error(e.message + ' | page errors: ' + errs.join('; ')); }
       if (shots) await pg.screenshot({ path: `${shots}/external-audit-${tag}.png`, fullPage: true });
-      await pg.goto(P.base + '/#/external/' + fda); await pg.waitForSelector('.obs-card');
+      await pg.goto(P.base + '/#/external/' + fda); await pg.waitForSelector('h1:has-text("USFDA pre-approval inspection")'); await pg.waitForSelector('.obs-card');
       assert.ok(await pg.locator('.obs-card .pill', { hasText: 'Repeat' }).count(), 'repeat badge');
       assert.ok(await pg.locator('.obs-card', { hasText: 'QCAPA-2026-090' }).count(), 'QMS number');
       if (shots) await pg.screenshot({ path: `${shots}/external-fda-${tag}.png`, fullPage: true });

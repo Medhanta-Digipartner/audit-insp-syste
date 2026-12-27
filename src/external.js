@@ -111,7 +111,7 @@ export function externalApi(ctx) {
   async function cleanHeader(b) {
     const agency = str(b.agency, 120); if (!agency) throw new HttpErr(400, 'Choose who audited (agency or customer).');
     const audit_type = TYPES[b.audit_type] ? b.audit_type : null; if (!audit_type) throw new HttpErr(400, 'Choose the type of audit.');
-    const title = str(b.title, 200) || `${agency} ${TYPES[audit_type].toLowerCase()}`;
+    const title = str(b.title, 200) || `${str(b.body_name, 200) || agency} – ${TYPES[audit_type].toLowerCase()}`;
     const date_from = date(b.date_from, 'From date'), date_to = date(b.date_to, 'To date') || date_from;
     if (!date_from) throw new HttpErr(400, 'Give the audit dates.');
     if (date_to < date_from) throw new HttpErr(400, 'The audit cannot end before it starts.');

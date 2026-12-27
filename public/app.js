@@ -6,6 +6,9 @@ import { setServerTime, serverNow } from './clock.js';
 import { viewFlowAudit, viewTrail, viewTeam, viewAssistant, viewRun, viewClosing } from './flow.js'; // internal audit flow (owner 29 Nov 2026; roles, Audit Assistant, closing 9 Dec)
 import { askConfirm, tell, askText, pageHead, stepper, taskCards, section, listRow, pill, req, backLink, moreMenu } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 import { fieldRoute } from './field.js'; // field mode: phone screens at /field (owner 16 Dec 2026)
+import { viewExternal, viewExtReport } from './external.js'; // part B (owner 27 Dec 2026, D59 / D61): External audit, Vendor audit, Gap assessment
+import { viewVendor, viewSupplier, viewVendorAudit } from './vendor.js';
+import { viewGaps } from './gaps.js';
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
@@ -126,6 +129,16 @@ async function route() {
     if (view === 'fix') return await viewFix();
     if (view === 'account') return await viewAccount();
     if (view === 'item') return await viewItem(decodeURIComponent(id));
+    // part B (D59, D61): the server checks every right; these pages show what the person may see
+    if (view === 'external') return await viewExternal(id);
+    if (view === 'extreport') return await viewExtReport(id);
+    if (view === 'vendor') return await viewVendor();
+    if (view === 'supplier') return await viewSupplier(id);
+    if (view === 'vaudit') return await viewVendorAudit(id);
+    if (view === 'gaps') return await viewGaps();
+    if (!ME.role && ME.sections) { // only a part-B right (no internal audit role): that section is the home
+      const S = ME.sections; location.hash = S.external_manage ? '#/external' : S.vendor_manage ? '#/vendor' : S.gaps ? '#/gaps' : '#/account'; return;
+    }
     return await viewHome();
   } catch (e) {
     if (gone()) return; // a late error of a page the person already left
@@ -147,6 +160,11 @@ function drawNav(view) {
   }
   const items = [['#/definitions', 'Definitions', 'definitions'], ['#/ask', 'Ask', 'ask'], ['#/fix', 'Fix advice', 'fix'], ['#/team', 'Team', 'team']]
     .filter(([, , v]) => pageOn(v)).map(([hr, l, v]) => a(hr, l, v));
+  // PART-B TEMP NAV (lead: reconcile with part A's 4-section top nav): External audit, Vendor audit, Gap assessment
+  const S = ME.sections || {};
+  items.unshift(...[['#/external', 'External audit', 'external', S.external], ['#/vendor', 'Vendor audit', 'vendor', S.vendor], ['#/gaps', 'Gap assessment', 'gaps', S.gaps]]
+    .filter((x) => x[3]).map(([hr, l, v]) => a(hr, l, ['external', 'extreport'].includes(view) && v === 'external' || ['vendor', 'supplier', 'vaudit'].includes(view) && v === 'vendor' ? view : v)));
+  // END PART-B TEMP NAV
   const me = a('#/account', ME.name || ME.login, 'account'); me.classList.add('me');
   me.dataset.i = (ME.name || ME.login || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
   $nav.replaceChildren(a('#/', home, ''), ...items, me,
