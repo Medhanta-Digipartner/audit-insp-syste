@@ -1,0 +1,98 @@
+// Gap assessment (owner 27 Dec 2026, D59): one list of the gaps from closed internal audits (not-met points), external
+// audit observations and (own tab) vendor audit observations, with the CAPA from QMS (owner, TCD, status, overdue) and
+// repeat gaps across internal + external audits. Browser run (PGTEST_E2E=1): the dashboard at 1440 px and 390 px,
+// filters, the CSV export.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { startPlatform, core } from './harness.js';
+import { leadAudit } from './_tpl.js';
+const { auditLines } = await import('../../public/select.js');
+const DATA = JSON.parse(fs.readFileSync(new URL('../../data/items.json', import.meta.url)));
+
+const P = await startPlatform('gap-'); const db = P.auditSu;
+await P.qmsSu`select platform.set_link('audit_app', array['capa_extension_v1'], true, 'CC-B1', 'audit reads the due-date extensions')`;
+test.after(async () => { await P.close(); });
+const U = {}; const C = {};
+for (const [k, codes, name] of [['hod', 'qa', 'Hema HoD'], ['lead', 'lead', 'Lalit Lead'], ['ap', 'approver', 'Asha Approver'], ['gv', ['audit.gaps.view'], 'Gita Gaps'],
+  ['au', ['audit.audit.perform'], 'Anil Auditor'], ['ve', ['audit.audit.verify'], 'Veena Verifier'], ['rv', ['audit.audit.verify'], 'Ravi Reverifier']]) {
+  const b = await P.person(k, codes, name); U[k] = b.sub; C[k] = P.as(b);
+}
+await db`insert into departments (name) values ('Production'), ('Quality Control') on conflict do nothing`;
+
+let aid, eid;
+test('gaps from a closed internal audit + external observations, CAPA from QMS, repeats, rights', async () => {
+  // an internal audit, closed, with two not-met points (set up in the throwaway database) and one CAPA sent to QMS
+  const tid = (await C.hod('POST', '/api/templates', { name: 'Gaps', config: { mode: 'points', markets: ['india'], plants: ['oral-solid'] }, lead: U.lead })).j.id;
+  aid = await leadAudit(C.hod, C.lead, U.lead, tid, 'Self-inspection Q4');
+  assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { VAL: { answerer: U.au, verifier: U.ve, reverifier: U.rv, dept: 'Production' } } })).status, 200);
+  const lines = auditLines(DATA, (await C.hod('GET', '/api/audits/' + aid)).j.config).filter((l) => l.area === 'VAL').slice(0, 2);
+  const ans = { [lines[0].key]: { a: 'Not compliant', grade: 'critical', note: 'Cleaning validation of the granulation blender lacks worst-case product residue limits.', st: 'reverified' },
+    [lines[1].key]: { a: 'Partially compliant', note: 'Requalification of the HVAC system is overdue.', st: 'reverified' } };
+  await db`update audits set answers = ${db.json(ans)}, status = 'closed', audit_date = '2026-10-15' where id = ${aid}`;
+  await db`insert into capa_sends (audit_id, line_key, ref, audit_name, point_title, finding, sent_by) values (${aid}, ${lines[0].key}, ${`CLEAR-${aid}-1`}, 'Self-inspection Q4', 'p', 'Not compliant', 'Asha Approver')`;
+  await P.qmsSu`insert into qcapa (capa_number, status, status_text, source_ref, plan_owner_name, capa_due_date) values ('QCAPA-2026-0100', 'in_progress', 'Being implemented', ${`CLEAR-${aid}-1`}, 'Pooja Production', '2026-11-30')`;
+  // an external audit with an alike observation in the same department (= repeat of the internal gap)
+  eid = (await C.hod('POST', '/api/external', { agency: 'CDSCO', audit_type: 'regulatory', date_from: '2026-12-08', departments: ['Production'] })).j.id;
+  await C.hod('POST', `/api/external/${eid}/observations`, { text: 'Cleaning validation for the granulation blender does not define worst-case product residue limits.', classification: 'major', department: 'Production', area: 'VAL' });
+  await C.hod('POST', `/api/external/${eid}/observations`, { text: 'Gowning procedure not followed at the entry of the dispensing booth.', classification: 'minor', department: 'Production', area: 'PER' });
+
+  assert.equal((await C.au('GET', '/api/gaps')).status, 403, 'audit team: not part of the role');
+  const g = (await C.gv('GET', '/api/gaps')).j;
+  const int = g.items.filter((x) => x.source === 'internal'), ext = g.items.filter((x) => x.source === 'external');
+  assert.equal(int.length, 2); assert.equal(ext.length, 2);
+  const i0 = int.find((x) => x.classification === 'critical');
+  assert.equal(i0.dept, 'Production'); assert.equal(i0.topic, 'Qualification and validation'); assert.equal(i0.date, '2026-10-15');
+  assert.equal(i0.capa.qms_number, 'QCAPA-2026-0100'); assert.equal(i0.capa.owner, 'Pooja Production'); assert.equal(i0.capa.tcd, '2026-11-30'); assert.equal(i0.overdue, true);
+  assert.equal(int.find((x) => x !== i0).classification, 'minor', 'partially compliant without grade = minor');
+  assert.equal(int.find((x) => x !== i0).capa.state, 'unsent');
+  const e0 = ext.find((x) => x.classification === 'major');
+  assert.equal(e0.repeat.length, 1, 'the external observation repeats the internal gap'); assert.equal(e0.repeat[0].audit, 'Self-inspection Q4');
+  assert.equal(i0.repeat.length, 0, 'the earlier one is not a repeat');
+  assert.equal(e0.link, `#/external/${eid}`); assert.equal(i0.link, `#/closing/${aid}`);
+  // QMS closes the CAPA: the internal gap is closed
+  await P.qmsSu`update qcapa set status = 'closed', status_text = 'Closed' where capa_number = 'QCAPA-2026-0100'`;
+  const g2 = (await C.ap('GET', '/api/gaps')).j;
+  assert.equal(g2.items.find((x) => x.key === i0.key).status, 'closed'); assert.equal(g2.items.find((x) => x.key === i0.key).overdue, false);
+});
+
+test('vendor observations (issued audits only) are their own source', async () => {
+  const sid = (await C.hod('POST', '/api/vendor/suppliers', { name: 'Typed Supplier', category: 'Excipient', risk: { criticality: 'medium', history: 'good', regulatory: 'local' } })).j.id;
+  const va = (await C.hod('POST', '/api/vendor/audits', { supplier_id: sid, planned_date: '2026-12-01', auditors: [U.au] })).j.id;
+  await C.hod('POST', `/api/vendor/audits/${va}/observations`, { text: 'No pest control records.', classification: 'major', topic: 'Premises' });
+  assert.equal((await C.hod('GET', '/api/gaps')).j.items.filter((x) => x.source === 'vendor').length, 0, 'planned: not issued yet');
+  await C.hod('POST', `/api/vendor/audits/${va}/issue`, { done_date: '2026-12-02', response_due: '2026-12-10' });
+  const v = (await C.hod('GET', '/api/gaps')).j.items.filter((x) => x.source === 'vendor');
+  assert.equal(v.length, 1); assert.equal(v[0].dept, 'Typed Supplier'); assert.equal(v[0].overdue, true, 'no response by the response date');
+});
+
+test('browser: gap dashboard, filters, CSV (1440 px and 390 px)', { skip: !process.env.PGTEST_E2E }, async () => {
+  const { createRequire } = await import('node:module');
+  const { chromium } = createRequire(process.env.PW_MODULES || './node_modules/')('playwright-core');
+  const shots = process.env.PGTEST_SHOTS; const errs = [];
+  const br = await chromium.launch({ executablePath: process.env.PW_CHROME || undefined });
+  try {
+    for (const [w, hgt, tag] of [[1440, 900, '1440'], [390, 844, '390']]) {
+      core.current = 'gap-gv';
+      const ctx = await br.newContext({ viewport: { width: w, height: hgt }, acceptDownloads: true }); const pg = await ctx.newPage();
+      pg.on('pageerror', (e) => errs.push(`${tag}: ${e.message}`)); pg.on('console', (m) => m.type() === 'error' && !/40[134]/.test(m.text()) && errs.push(`${tag}: ${m.text()}`));
+      await pg.goto(P.base + '/'); await pg.waitForSelector('a[href="/login"]'); await pg.click('a[href="/login"]');
+      await pg.waitForSelector('nav a[href="#/account"]');
+      await pg.waitForSelector('.gap-dash'); // a person with only the gaps right lands here
+      assert.equal(await pg.locator('.gap-tiles .tile').first().locator('.tn').innerText(), '4', 'internal + external gaps');
+      if (shots) await pg.screenshot({ path: `${shots}/gaps-${tag}.png`, fullPage: true });
+      await pg.locator('.gap-filters select[name=source]').selectOption('external');
+      await pg.waitForSelector('.gap-tiles .tile .tn:text-is("2")');
+      await pg.locator('.gap-filters select[name=source]').selectOption('');
+      await pg.locator('.gap-tabs button', { hasText: 'Vendor' }).click();
+      await pg.waitForSelector('.gap-table', { hasText: 'Typed Supplier' });
+      if (shots) await pg.screenshot({ path: `${shots}/gaps-vendor-${tag}.png`, fullPage: true });
+      if (tag === '1440') {
+        const [dl] = await Promise.all([pg.waitForEvent('download'), pg.locator('button', { hasText: 'Export CSV' }).click()]);
+        const csv = fs.readFileSync(await dl.path(), 'utf8'); assert.match(csv, /^Source,/); assert.match(csv, /Typed Supplier/);
+      }
+      await ctx.close();
+    }
+    assert.deepEqual(errs, []);
+  } finally { await br.close(); }
+});
