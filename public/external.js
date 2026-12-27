@@ -4,6 +4,7 @@
 // CAPAs to QMS" and the CAPA's owner, TCD, status and extensions from QMS; the print view of the compliance report.
 // Also the small screen parts the Vendor audit and Gap assessment screens share. All text via textContent (h()).
 import { h, call, ME } from './app.js';
+import { fmtDay, fmtWhen, fmtAny } from './clock.js';
 import { AREA_NAMES as AREA_NAMES_B } from './select.js';
 import { pageHead, taskCards, section, listRow, pill, backLink, askConfirm, tell, askText, dialog, req } from './ui.js';
 
@@ -12,10 +13,8 @@ const $app = () => ({ replaceChildren: (...k) => document.getElementById('app').
 export const CLASS_LABEL = { critical: 'Critical', major: 'Major', minor: 'Minor', other: 'Other / recommendation' };
 const CLASS_TONE = { critical: 'bad', major: 'warn', minor: 'info', other: 'muted' };
 export const classPill = (c) => pill(CLASS_LABEL[c] || c, CLASS_TONE[c] || 'muted');
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** 2026-11-05 -> 5 Nov 2026 (dates as written, no time zone shift) */
-export const fmtDay = (d) => { if (!d) return ''; const [y, m, dd] = String(d).slice(0, 10).split('-'); return `${Number(dd)} ${MON[Number(m) - 1]} ${y}`; };
-export const fmtWhen = (s) => (s ? new Date(s).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+// dates in plant time, one style on every screen (D62): "5 Nov 2026", "27 Dec 2026, 16:36 IST"
+export { fmtDay, fmtWhen } from './clock.js';
 export const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 export const rights = () => ME?.sections || {};
 // add n working days (Mon-Fri) to a date: a Form 483 response is due 15 working days after the close-out
@@ -36,7 +35,8 @@ export function miniSteps(labels, at, done = false) {
 }
 // the trail of one record, newest last, folded
 export function trailBox(list) {
-  const fmt = (d) => Object.entries(d || {}).map(([k, v]) => `${k}: ${typeof v === 'object' && v ? (v.from !== undefined ? `${JSON.stringify(v.from)} → ${JSON.stringify(v.to)}` : Object.entries(v).map(([a, b]) => `${a} (${typeof b === 'object' && b ? `${b.from ?? ''} → ${b.to ?? ''}` : b})`).join('; ')) : v}`).join(' · ');
+  const show = (x) => { const y = fmtAny(x); return typeof y === 'string' ? y : JSON.stringify(y); };
+  const fmt = (d) => Object.entries(d || {}).map(([k, v]) => `${k}: ${typeof v === 'object' && v ? (v.from !== undefined ? `${show(v.from)} → ${show(v.to)}` : Object.entries(v).map(([a, b]) => `${a} (${typeof b === 'object' && b ? `${show(b.from ?? '')} → ${show(b.to ?? '')}` : show(b)})`).join('; ')) : show(v)}`).join(' · ');
   return h('details', { class: 'panel modb-trail noprint' }, h('summary', {}, `History (${list.length})`),
     h('ol', { class: 'modb-tl' }, list.map((t) => h('li', {}, h('b', {}, t.action), ' — ', t.by, ', ', fmtWhen(t.at), fmt(t.detail) ? h('div', { class: 'small muted' }, fmt(t.detail)) : null))));
 }
@@ -70,7 +70,7 @@ export function capaBlock(c, { local = false } = {}) {
     h('div', { class: 'row' }, h('b', {}, 'CAPA'), pill(st, tone), c.overdue ? pill('Overdue', 'bad') : null,
       c.qms_number ? (c.qms_link ? h('a', { href: c.qms_link, target: '_blank', rel: 'noopener' }, c.qms_number) : h('span', {}, c.qms_number)) : null,
       c.qms_status ? h('span', { class: 'small muted' }, c.qms_status) : null),
-    h('div', { class: 'small' }, 'Owner: ', h('b', {}, c.owner || '—'), ' · TCD: ', h('b', {}, fmtDay(c.tcd) || '—'), c.from_qms ? h('span', { class: 'muted' }, ' (from QMS, read only)') : null),
+    h('div', { class: 'small' }, 'Owner: ', h('b', {}, c.owner_text || c.owner || '—'), ' · TCD: ', h('b', {}, fmtDay(c.tcd) || '—'), c.from_qms ? h('span', { class: 'muted' }, ' (from QMS, read only)') : null),
     c.extensions?.length ? h('div', { class: 'small muted' }, 'Due date moved: ', c.extensions.map((x) => `${fmtDay(x.old_due)} → ${fmtDay(x.new_due)} (${x.reason || 'no reason'}, ${x.by})`).join('; ')) : null);
 }
 
@@ -202,6 +202,8 @@ function obsCard(a, x, o, edit, reload) {
   const owner = x.owner_name ? [{ id: x.owner_id, name: x.owner_name }] : [];
   let aiFilled = x.ai_draft;
   const m = msgLine(); const aiTag = h('span');
+  const rcHint = h('span', { class: 'small aihint', role: 'note', hidden: true }); boxes.root_cause.append(rcHint); // D62: the AI gives no root cause
+  if (edit && x.ai_draft && !x.root_cause) { rcHint.hidden = false; rcHint.textContent = 'AI gave no root cause — fill it in.'; }
   const showAi = () => aiTag.replaceChildren(aiFilled ? pill('AI draft – check it', 'warn') : '');
   showAi();
   const save = h('button', { class: 'btn pri sm', type: 'button' }, 'Save answer');
@@ -219,7 +221,10 @@ function obsCard(a, x, o, edit, reload) {
       while (r.status === 'running') { await new Promise((ok2) => setTimeout(ok2, 1500)); r = await call('GET', '/api/risk/' + r.job); }
       if (r.status !== 'ok') throw new Error(r.message || 'No draft could be made.');
       for (const k of ['root_cause', 'correction', 'corrective', 'preventive']) { const t = boxes[k].querySelector('textarea'); t.value = r.draft[k] || ''; t.dispatchEvent(new Event('input')); }
-      aiFilled = true; showAi(); m.className = 'small'; m.textContent = 'AI draft filled in: read and edit it, add the TCD and owner, then save.';
+      rcHint.hidden = !r.root_cause_hint; rcHint.textContent = r.root_cause_hint || '';
+      boxes.root_cause.querySelector('textarea').placeholder = r.root_cause_hint ? 'AI gave no root cause — fill it in' : '';
+      aiFilled = true; showAi(); m.className = 'small'; m.textContent = r.root_cause_hint ? 'AI draft filled in: write the root cause yourself (the AI gave none), read and edit the rest, add the TCD and owner, then save.'
+        : 'AI draft filled in: read and edit it, add the TCD and owner, then save.';
     } catch (e) { err(m, e); } finally { draft.disabled = false; }
   };
   const checked = x.ai_draft && edit ? h('button', { class: 'btn sm', type: 'button', onclick: async () => { try { await call('POST', `/api/external/${id}/observations/${x.id}/checked`, {}); reload(); } catch (e) { err(m, e); } } }, 'Mark as checked') : null;

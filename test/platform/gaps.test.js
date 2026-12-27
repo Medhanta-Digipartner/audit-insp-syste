@@ -58,6 +58,38 @@ test('gaps from a closed internal audit + external observations, CAPA from QMS, 
   assert.equal(g2.items.find((x) => x.key === i0.key).status, 'closed'); assert.equal(g2.items.find((x) => x.key === i0.key).overdue, false);
 });
 
+test('D62: a QMS CAPA not planned yet has no owner ("Being planned in QMS"), never the raiser', async () => {
+  await P.qmsSu`update qcapa set plan_owner_name = null, owner_name = 'Medhanta CLEAR (automatic)', status = 'open', status_text = 'Open' where capa_number = 'QCAPA-2026-0100'`;
+  const x = (await C.hod('GET', '/api/gaps')).j.items.find((y) => y.source === 'internal' && y.audit_id === aid && y.capa.qms_number);
+  assert.equal(x.capa.owner, ''); assert.equal(x.capa.owner_pending, true); assert.equal(x.capa.owner_text, 'Being planned in QMS');
+  await P.qmsSu`update qcapa set plan_owner_name = 'Pooja Production', status = 'closed', status_text = 'Closed' where capa_number = 'QCAPA-2026-0100'`;
+});
+
+test('D62: the HoD leaves a closed test audit out of the reports (reason, trail, reversible); gaps skip it', async () => {
+  const lo = (b, who = C.hod) => who('POST', `/api/audits/${aid}/leaveout`, b);
+  assert.ok([403, 404].includes((await lo({ reason: 'test' }, C.lead)).status), 'only the HoD');
+  assert.equal((await lo({ reason: 'test' }, C.ap)).status, 403, 'not the final approver');
+  assert.equal((await lo({})).status, 400, 'reason required');
+  assert.equal((await lo({ reason: 'Test audit made while setting up CLEAR' })).status, 200);
+  assert.equal((await lo({ reason: 'again' })).status, 409, 'already left out');
+  let g = (await C.gv('GET', '/api/gaps')).j;
+  assert.equal(g.items.filter((x) => x.source === 'internal' && x.audit_id === aid).length, 0, 'gap assessment skips it');
+  assert.equal(g.items.filter((x) => x.source === 'external' && x.audit_id === eid).length, 2, 'external gaps stay');
+  // the record stays; whoever sees the audit sees the note
+  const a = (await C.hod('GET', '/api/audits/' + aid)).j; assert.equal(a.status, 'closed'); assert.equal(a.left_out.reason, 'Test audit made while setting up CLEAR'); assert.equal(a.left_out.by, 'Hema HoD');
+  assert.equal((await C.ap('GET', `/api/audits/${aid}/closing`)).j.left_out.reason, 'Test audit made while setting up CLEAR');
+  assert.equal((await lo({ leave_out: false })).status, 400, 'reason required to include again');
+  assert.equal((await lo({ leave_out: false, reason: 'Was a real audit after all' })).status, 200);
+  g = (await C.gv('GET', '/api/gaps')).j; assert.equal(g.items.filter((x) => x.source === 'internal' && x.audit_id === aid).length, 2, 'included again');
+  assert.equal((await C.hod('GET', '/api/audits/' + aid)).j.left_out, null);
+  const tr = await db`select action, detail->>'reason' as reason from audit_trail where object_type = 'audit' and object_id = ${aid} and action like '%reports%' order by id`;
+  assert.deepEqual(tr.map((t) => t.action), ['left out of reports', 'included in reports again']);
+  // only a closed audit
+  const tid2 = (await C.hod('POST', '/api/templates', { name: 'Gaps open', config: { mode: 'points', markets: ['india'], plants: ['oral-solid'] }, lead: U.lead })).j.id;
+  const open = await leadAudit(C.hod, C.lead, U.lead, tid2, 'Open one');
+  assert.equal((await C.hod('POST', `/api/audits/${open}/leaveout`, { reason: 'x' })).status, 409);
+});
+
 test('vendor observations (issued audits only) are their own source', async () => {
   const sid = (await C.hod('POST', '/api/vendor/suppliers', { name: 'Typed Supplier', category: 'Excipient', risk: { criticality: 'medium', history: 'good', regulatory: 'local' } })).j.id;
   const va = (await C.hod('POST', '/api/vendor/audits', { supplier_id: sid, planned_date: '2026-12-01', auditors: [U.au] })).j.id;

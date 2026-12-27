@@ -10,7 +10,7 @@ import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLE
   stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
   byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine, FIELD } from './app.js';
-import { askConfirm, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu, req } from './ui.js'; // UI revamp (owner 13 Dec 2026)
+import { askConfirm, askText, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu, req } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 import { qualNote } from './quals.js'; // auditor qualification warning in the team assignment (D60)
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
@@ -266,7 +266,7 @@ export async function viewRun(id) {
   const chart = h('div', { class: 'chart', role: 'img', 'aria-label': TILE.map(([k]) => `${k} ${r.counts?.[k] || 0}`).join(', ') },
     TILE.filter(([k]) => r.counts?.[k]).map(([k, cls]) => { const n = r.counts[k]; const pct = total ? Math.round(1000 * n / total) / 10 : 0;
       return h('div', { class: 'crow' }, h('span', { class: 'clbl' }, k), h('span', { class: 'ctrack' }, h('span', { class: 'cfill ' + cls, style: `width:${pct}%` })), h('span', { class: 'cval' }, `${n} (${pct}%)`)); }));
-  const runOn = r.started ? new Date(r.started).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  const runOn = r.started ? fmtDate(r.started) : ''; // plant time (D62)
   add($app().replaceChildren() || $app(),
     h('div', { class: 'row noprint', style: 'margin-bottom:12px' }, h('a', { class: 'back', href: '#/assistant/' + id }, '← Audit Assistant'), h('a', { class: 'btn sm', href: '#/audit/' + id }, 'Audit'),
       h('span', { style: 'flex:1' }), h('button', { class: 'btn sm', onclick: () => window.print() }, 'Print / PDF'),
@@ -679,12 +679,27 @@ export async function viewFlowAudit(a) {
       h('a', { class: 'btn', href: '#/trail/' + id }, full ? 'Audit trail' : 'Trail of my points'),
       full ? moreMenu([h('a', { href: `/api/audits/${id}/export.xlsx` }, 'Export Excel'),
         h('a', { href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('a', { href: '#/print/' + id }, 'Print')], 'Export') : null, reopenBtn),
-    stepHold, closeBox, header,
+    stepHold, closeBox, leftOutBox(id, a, a.left_out, () => location.reload()), header,
     canAssign(ME, flow) && open() ? assignPanel() : null,
     h('div', { class: 'sticky' }, stat, h('div', { class: 'row', style: 'margin-top:8px' }, h('label', { class: 'small row', style: 'gap:6px' }, 'Show: ', filt), search)),
     body);
 }
 const $app = () => document.getElementById('app');
+
+// D62: "Leave out of reports" (a closed audit made only to test, e.g. while setting up): everyone who sees the audit sees
+// the note; the HoD leaves it out (reason) or includes it again (reason). Both are kept in the audit trail.
+function leftOutBox(id, a, lo, reload) {
+  if (a.status !== 'closed') return null;
+  const go = async (leave) => {
+    const r = await askText(leave ? 'Why is this audit left out of the reports? (e.g. a test audit made while setting up). It stays as it is; Gap assessment and the schedule coverage skip it.'
+      : 'Why is this audit included in the reports again?', '', { title: leave ? 'Leave out of reports' : 'Include in reports again', ok: leave ? 'Leave out' : 'Include again', required: true, input: { label: 'Reason' } });
+    if (r == null) return;
+    try { await call('POST', `/api/audits/${id}/leaveout`, { leave_out: leave, reason: r }); reload(); } catch (x) { tell(x.message); }
+  };
+  if (lo) return h('p', { class: 'notice small leftout' }, h('b', {}, 'Left out of reports: '), lo.reason, h('span', { class: 'muted' }, ` (${lo.by}, ${fmtDate(lo.at)})`),
+    qa() ? [' ', h('button', { type: 'button', class: 'btn sm noprint', onclick: () => go(false) }, 'Include again')] : null);
+  return qa() ? h('div', { class: 'row noprint leftout-act' }, h('button', { type: 'button', class: 'linkbtn small', onclick: () => go(true) }, 'Leave out of reports (with reason)…')) : null;
+}
 
 // ---------- audit trail page ----------
 export async function viewTrail(id) {
@@ -773,7 +788,7 @@ export async function viewClosing(id, keep = {}) {
   add($app().replaceChildren() || $app(), FIELD ? backLink('#/', 'My work') : backLink('#/audit/' + id, 'Back to audit'), // field mode: back to the phone list
     pageHead('Closing summary: ' + a.name, null, FIELD ? null : h('button', { class: 'btn noprint', onclick: () => window.print() }, 'Print')),
     stepper(auditStep({ status: a.status, planned: false, total: c.total, answered: c.total - (c.counts['Not answered'] || 0), reverified: c.decided }), a.status !== 'open'),
-    gapBox(c.gaps),
+    gapBox(c.gaps), leftOutBox(id, a, c.left_out, () => viewClosing(id)),
     h('p', { class: 'small' }, [siteLine(a.site), a.auditor && 'Lead auditor: ' + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
     h('div', { class: 'panel' }, h('h3', {}, `Result: ${c.total} points`), chartBars(c.counts, c.total), h('div', { class: 'small muted' }, `Decided (re-verified): ${c.decided} of ${c.total}`)),
     capaPanel(id, a, c, cs),

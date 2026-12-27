@@ -132,6 +132,15 @@ test('browser: matrix, details, record form, items; team assignment warns about 
       assert.equal(await pg.locator('tr.qrow').count(), 5);
       assert.ok(await pg.locator('tr.qrow', { hasText: 'Divya Desai' }).locator('.pill', { hasText: 'Due for requalification' }).count() === 1);
       if (tag === '390') assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), '390: no sideways scroll');
+      // D62: "Audits done" is never cut: each cell's text fits its cell, and the matrix fits its card (or the card scrolls)
+      const clip = await pg.evaluate(() => [...document.querySelectorAll('td.qexp')].filter((td) => {
+        const w = td.closest('.qwrap'); const r = td.getBoundingClientRect(); const wr = w.getBoundingClientRect();
+        const cut = [...td.querySelectorAll('.qexp-d, b')].some((x) => x.scrollWidth > x.clientWidth + 1 || x.getBoundingClientRect().right > r.right + 1);
+        return cut || (r.right > wr.right + 1 && w.scrollWidth <= w.clientWidth + 1);
+      }).length);
+      assert.equal(clip, 0, 'Audits done not clipped');
+      if (tag === '1440') assert.ok(await pg.evaluate(() => { const w = document.querySelector('.qwrap'); return w.scrollWidth <= w.clientWidth + 1; }), '1440: the matrix fits the card');
+      assert.ok(await pg.locator('td.qexp', { hasText: 'before CLEAR' }).count() >= 1);
       await pg.screenshot({ path: path.join(shots, `quals-matrix-${tag}.png`), fullPage: true });
       await pg.locator('tr.qrow', { hasText: 'Kiran Kulkarni' }).locator('button.qwho').click(); await pg.waitForSelector('.qdetail');
       await pg.locator('.qdetail').scrollIntoViewIfNeeded();

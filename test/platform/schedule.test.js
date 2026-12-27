@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startPlatform, core } from './harness.js';
+import { leadAudit } from './_tpl.js';
 import { istToday } from '../../src/quals.js';
 
 const E2E = !!process.env.PGTEST_E2E;
@@ -94,6 +95,37 @@ test('template from an entry links the audit: template made -> in progress -> cl
   const hist = (await C.hod('GET', `/api/schedule/${qc}/history`)).j.map((x) => x.action); assert.deepEqual(hist, ['audit planned', 'template made']);
 });
 
+test('D62: overdue = planned date before today; an earlier-year entry not due yet is not overdue in next year\'s view', async () => {
+  const lastDay = ymd(Y, 12, 31);
+  const old = (await C.hod('POST', '/api/schedule', { department: 'Engineering', planned_date: ymd(Y - 1, 6, 1), lead: U.lead, note: 'overdue from last year' })).j.id;
+  const late = today < lastDay ? (await C.hod('POST', '/api/schedule', { department: 'Engineering', planned_date: lastDay, lead: U.lead, note: 'not due yet' })).j.id : null;
+  const next = (await C.hod('GET', '/api/schedule?year=' + (Y + 1))).j;
+  assert.ok(next.older_open.some((e) => e.id === old && e.overdue), 'last year\'s open entry is overdue');
+  if (late) assert.ok(!next.older_open.some((e) => e.id === late), 'an entry of this year not due yet is not overdue in next year\'s view');
+  assert.ok(next.older_open.every((e) => e.overdue && e.planned_date < today));
+  const cur = (await C.hod('GET', '/api/schedule?year=' + Y)).j;
+  if (late) assert.equal(cur.entries.find((e) => e.id === late).overdue, false);
+  assert.ok(cur.older_open.some((e) => e.id === old));
+  for (const id of [old, late].filter(Boolean)) assert.equal((await C.hod('POST', `/api/schedule/${id}/cancel`, { reason: 'test entry' })).status, 200);
+});
+
+test('D62: coverage counts an audit closed outside the schedule (its departments); an audit left out of reports does not', async () => {
+  const cov = async () => Object.fromEntries((await C.hod('GET', '/api/schedule?year=' + Y)).j.coverage.map((c) => [c.department, c]));
+  assert.equal((await cov()).Engineering.audited_12m, false);
+  const tid = (await C.hod('POST', '/api/templates', { name: 'Unplanned audit – Engineering', config: { markets: ['india'], plants: [] }, lead: U.lead })).j.id;
+  const aid = await leadAudit(C.hod, C.lead, U.lead, tid, 'Unplanned audit – Engineering');
+  assert.equal((await C.lead('POST', `/api/audits/${aid}/assign`, { areas: { QS: { answerer: U.au, verifier: U.ve, reverifier: U.rv, dept: 'Engineering' } } })).status, 200);
+  await P.auditSu`update audits set status = 'closed' where id = ${aid}`;
+  await P.auditSu`insert into audit_trail (user_name, action, object_type, object_id, to_state) values ('Final Approver', 'audit closed', 'audit', ${aid}, 'closed')`;
+  let c = await cov(); assert.equal(c.Engineering.audited_12m, true, 'closed outside the schedule: counts'); assert.equal(c.Engineering.last_closed, today);
+  assert.equal(c.Warehouse.audited_12m, false, 'other departments unchanged');
+  assert.equal((await C.hod('POST', `/api/audits/${aid}/leaveout`, { reason: 'Test audit' })).status, 200);
+  c = await cov(); assert.equal(c.Engineering.audited_12m, false, 'left out of reports: no coverage');
+  assert.equal((await C.hod('POST', `/api/audits/${aid}/leaveout`, { leave_out: false, reason: 'Real audit' })).status, 200);
+  assert.equal((await cov()).Engineering.audited_12m, true);
+  assert.equal((await C.hod('POST', `/api/audits/${aid}/leaveout`, { reason: 'Test audit (for the screens)' })).status, 200);
+});
+
 test('browser: month calendar, details, year grid, list (1440 px and 390 px)', { skip: !E2E }, async () => {
   const { createRequire } = await import('node:module');
   const { chromium } = createRequire(process.env.PW_MODULES || './node_modules/')('playwright-core');
@@ -112,7 +144,13 @@ test('browser: month calendar, details, year grid, list (1440 px and 390 px)', {
   }
   try {
     for (const [vp, tag] of [[{ width: 1440, height: 1000 }, '1440'], [{ width: 390, height: 844 }, '390']]) {
+      Object.assign(P.deps.ai, { url: 'unix:/nonexistent.sock' }); P.deps.ai.features.ask = true; P.deps.ai.features.fix = true; // the full top bar (Ask, Fix advice)
       const { pg, ctx } = await as('hod', vp);
+      // D62: every top link fits the screen (Log out was cut at 390 px)
+      const out = await pg.evaluate(() => [...document.querySelectorAll('#nav > a, #nav > button')].filter((x) => { const r = x.getBoundingClientRect(); return r.right > window.innerWidth + 0.5 || r.left < -0.5 || r.width < 10; }).map((x) => x.textContent));
+      assert.deepEqual(out, [], 'top links inside the screen');
+      assert.ok(await pg.locator('#nav a', { hasText: 'Ask' }).count() && await pg.locator('#nav button', { hasText: 'Log out' }).isVisible());
+      await pg.screenshot({ path: path.join(shots, `header-${tag}.png`), clip: { x: 0, y: 0, width: vp.width, height: 200 } });
       // the four sections and the Internal audit sub-tabs
       assert.deepEqual(await pg.locator('nav.sections a').allTextContents(), ['Internal audit', 'External audit', 'Vendor audit', 'Gap assessment']);
       await pg.click('nav.subnav a[href="#/schedule"]'); await pg.waitForSelector('.cal .schip');
@@ -121,12 +159,23 @@ test('browser: month calendar, details, year grid, list (1440 px and 390 px)', {
       if (tag === '390') assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), '390: no sideways scroll');
       await pg.screenshot({ path: path.join(shots, `schedule-month-${tag}.png`), fullPage: true });
       await pg.locator('.sec .li button', { hasText: /Open|Details/ }).first().click(); await pg.waitForSelector('.dlg ol.hist li'); await pg.waitForTimeout(300);
+      // D62: plant-time style in the history ("27 Dec 2026, 16:36 IST"; dates "9 Dec 2026"), no ISO or US dates
+      const ht = await pg.locator('.dlg ol.hist').innerText(); assert.match(ht, / IST/); assert.doesNotMatch(ht, /\d{4}-\d{2}-\d{2}|\b(AM|PM)\b/);
+      // D62: the pop-up closes on a route change
+      if (tag === '1440') { await pg.evaluate(() => { location.hash = '#/quals'; }); await pg.waitForSelector('.dlg', { state: 'detached' }); await pg.goBack(); await pg.waitForSelector('.cal');
+        await pg.locator('.sec .li button', { hasText: /Open|Details/ }).first().click(); await pg.waitForSelector('.dlg ol.hist li'); await pg.waitForTimeout(300); }
       await pg.screenshot({ path: path.join(shots, `schedule-details-${tag}.png`) });
       await pg.locator('.dlg button', { hasText: 'Reschedule' }).click(); await pg.waitForSelector('.dlg textarea'); await pg.waitForTimeout(300);
       await pg.screenshot({ path: path.join(shots, `schedule-reschedule-${tag}.png`) });
       await pg.locator('.dlg button', { hasText: 'Cancel' }).first().click();
       await pg.click('.seg button:has-text("Year")'); await pg.waitForSelector('table.ygrid');
       assert.ok(await pg.locator('.ycov', { hasText: 'Not audited in 12 months' }).count() >= 1, 'coverage gaps shown');
+      // D62: the year grid shows status sign + day per entry, readable (nothing cut), detail in the tooltip
+      assert.equal(await pg.locator('.ycell .schip').count(), 0);
+      assert.ok(await pg.locator('.ycell .ychip').count() >= 3);
+      const bad = await pg.evaluate(() => [...document.querySelectorAll('.ychip')].filter((b) => { const td = b.closest('td').getBoundingClientRect(); const r = b.getBoundingClientRect();
+        return b.scrollWidth > b.clientWidth + 1 || r.right > td.right + 1 || /…/.test(b.textContent) || !/^\D?\s*\d{1,2}$/.test(b.textContent.trim()) || !b.title.includes('lead auditor'); }).map((b) => b.textContent));
+      assert.deepEqual(bad, [], 'year chips readable');
       await pg.screenshot({ path: path.join(shots, `schedule-year-${tag}.png`), fullPage: true });
       await pg.click('.seg button:has-text("List")'); await pg.waitForSelector('.chips .chip');
       await pg.screenshot({ path: path.join(shots, `schedule-list-${tag}.png`), fullPage: true });
@@ -149,5 +198,5 @@ test('browser: month calendar, details, year grid, list (1440 px and 390 px)', {
     assert.deepEqual(await pg.locator('nav.sections a').allTextContents(), ['Internal audit']);
     await ctx.close();
     assert.deepEqual(errs, []);
-  } finally { await br.close(); if (off.length) await P.idSu`update employee set active = true where id = any(${off}::uuid[])`; }
+  } finally { P.deps.ai.features.ask = false; P.deps.ai.features.fix = false; await br.close(); if (off.length) await P.idSu`update employee set active = true where id = any(${off}::uuid[])`; }
 });

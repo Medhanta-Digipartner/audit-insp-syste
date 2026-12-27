@@ -475,6 +475,11 @@ tr.gapline td { color: var(--bad); font-size: .85em; padding-top: 0; background:
   nav { margin-left: 0; width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 2px; }
   nav::-webkit-scrollbar { display: none; }
   nav a, nav button { white-space: nowrap; padding: 6px 10px; font-size: 14px; }
+  /* D62: the top links wrap instead of running off the screen ("Log out" was cut at 390 px); the name shows as initials */
+  #nav { flex-wrap: wrap; overflow: visible; row-gap: 2px; }
+  #nav a, #nav button { padding: 6px 8px; }
+  #nav a.me .me-n { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  #nav a.me { padding: 3px 6px; }
   main { padding: 14px 12px 24px; }
   h1 { font-size: 21px; }
   .panel { padding: 14px; border-radius: 12px; }
@@ -603,7 +608,7 @@ nav.subnav[hidden] { display: none; }
 .schip.over .schip-i { color: var(--bad); }
 .schip.cxl { opacity: .6; text-decoration: line-through; }
 .ywrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; box-shadow: var(--shadow); }
-table.ygrid { border-collapse: collapse; width: 100%; min-width: 1100px; font-size: 13.5px; table-layout: fixed; }
+table.ygrid { border-collapse: collapse; width: 100%; min-width: 920px; font-size: 13.5px; table-layout: fixed; }
 .ygrid col.ydc { width: 150px; } .ygrid col.ycc { width: 200px; }
 .ygrid th, .ygrid td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 6px; vertical-align: top; }
 .ygrid thead th { background: #fbf5f0; color: var(--muted); font-weight: 650; text-align: left; }
@@ -615,6 +620,20 @@ table.ygrid { border-collapse: collapse; width: 100%; min-width: 1100px; font-si
 .ycell.ynow { background: var(--brand-softer); }
 .ycov { min-width: 210px; }
 .ycov .pill { margin: 2px 0; }
+/* year grid chips (D62): the row is the department; a chip = status sign + day, coloured by status (sign + word in the
+   tooltip / details, so colour is never the only cue); every pair >= 4.5:1 */
+.ychips { display: flex; flex-wrap: wrap; gap: 3px; }
+.ychip { display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--line-strong); border-radius: 999px; padding: 1px 7px 1px 5px; font: inherit; font-size: 12.5px;
+  font-weight: 700; line-height: 1.45; cursor: pointer; min-width: 0; font-variant-numeric: tabular-nums; }
+.ychip:hover { box-shadow: 0 1px 4px rgba(42, 33, 28, .18); }
+.ychip-i { font-size: 11px; line-height: 1; }
+.ychip.ys-planned, .ylegend .ys-planned { background: #f1ece8; color: var(--brand-grey); }
+.ychip.ys-template, .ylegend .ys-template { background: var(--info-soft); color: var(--info); border-color: #c9d6e4; }
+.ychip.ys-in_progress, .ylegend .ys-in_progress { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.ychip.ys-closed, .ylegend .ys-closed { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+.ychip.ys-over, .ylegend .ys-over { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-line); }
+.ychip.ys-cancelled, .ylegend .ys-cancelled { background: #f6f2ee; color: var(--muted); text-decoration: line-through; }
+.ylegend b { width: 18px; height: 18px; border-radius: 50%; font-size: 11px; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: 0; }
 .warnbox { border-left: 4px solid var(--bad); }
 .dlg.dlg-wide { max-width: 560px; }
@@ -639,7 +658,7 @@ table.qmatrix { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 .qwho .qn::before { content: '› '; display: inline-block; transition: transform .15s; }
 .qwho[aria-expanded="true"] .qn::before { transform: rotate(90deg); }
 .qrow.open td, .qrow.open th { background: var(--brand-softer); }
-.qc { white-space: nowrap; }
+.qc { white-space: nowrap; } .qc.qc-x { white-space: normal; } /* D62: only "Expired" may go above its date, so the matrix fits */
 .qsym { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-weight: 800; font-size: 12px; margin-right: 5px; vertical-align: middle; }
 .qc-ok .qsym { background: var(--ok-soft); color: var(--ok); }
 .qc-warn .qsym { background: var(--warn-soft); color: var(--warn); }
@@ -648,7 +667,9 @@ table.qmatrix { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 .qc-ok .qtxt { color: var(--ok); } .qc-warn .qtxt { color: var(--warn); font-weight: 600; } .qc-bad .qtxt { color: var(--bad); font-weight: 600; } .qc-none .qtxt { color: var(--muted); }
 .qscore { margin-left: 6px; font-size: 11.5px; color: var(--muted); }
 .qexp b { font-size: 15px; display: block; }
-.qexp-d { display: block; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.qexp-d { display: block; font-size: 11.5px; color: var(--muted); white-space: normal; line-height: 1.35; }
+.qmatrix td.qexp { min-width: 84px; padding-right: 10px; }
+.qmatrix .qtxt .qd { white-space: nowrap; } /* D62: "Audits done" fits inside the card (the card scrolls sideways if the matrix is wider) */
 .qst .pill { white-space: nowrap; }
 .qmatrix .qh { min-width: 96px; }
 .qmatrix th:first-child, .qmatrix td:first-child { padding-left: 14px; }
@@ -661,6 +682,7 @@ ul.qreq { list-style: none; padding: 0; margin: 6px 0 10px; display: grid; gap: 
 .qualwarn .notice { margin: 10px 0 0; }
 table.qedit input, table.qedit select { width: 100%; }
 @media (max-width: 700px) {
+  .ygrid col.ydc { width: 112px; } .ygrid .ydep { min-width: 112px; font-size: 13px; } /* D62: more room for the months on a phone */
   nav.sections { order: 3; margin-left: 0; width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; overflow: visible; }
   nav.sections a { padding: 6px 4px; font-size: 13px; white-space: normal; text-align: center; line-height: 1.2; display: flex; align-items: center; justify-content: center; }
   nav.subnav { padding: 10px 12px 0; }

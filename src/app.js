@@ -21,7 +21,7 @@ import { asPermissions, newVerifier, challengeOf } from './signon.js';
 import { ConnectionOff, KINDS, isUuid } from './core-links.js';
 import { pdfInWorker } from './pdf-worker.js';
 import { aiConfig, aiPost } from './ai.js';
-import { externalApi, sectionRights } from './external.js'; // part B (owner 27 Dec 2026): External audit, Vendor audit, Gap assessment
+import { externalApi, sectionRights, leftOutAudits, LEFT_OUT, INCLUDED } from './external.js'; // part B (owner 27 Dec 2026): External audit, Vendor audit, Gap assessment
 import { vendorApi } from './vendor.js';
 import { gapsApi } from './gaps.js';
 import { autoAssistant, allPoints, runReport, RUN_ORDER } from './auto.js';
@@ -745,7 +745,8 @@ export function createApp(deps) {
       if (sub === '/export.xlsx') return exportXlsx(a, cfg, answers, u, { flow, trail: await trailRows(a.id), names: pname });
       if (sub === '/export.pdf') return pdfReply(await pdfOf(a, { config: cfg, answers, header: a.header || {}, flow, people: pname, trail: await trailRows(a.id) }, u), a);
       if (sub === '') {
-        const base = { ...a, departments: await depts(), sites: [a.site || u.company].filter(Boolean), planned: !isStarted(flow) };
+        const lo = a.status === 'closed' ? (await leftOutAudits(sql, [a.id])).get(a.id) || null : null; // D62
+        const base = { ...a, departments: await depts(), sites: [a.site || u.company].filter(Boolean), planned: !isStarted(flow), left_out: lo };
         if (!canSeeContent(u)) return { ...base, answers: {}, flow, files: [], lead_view: true, ...(await peopleFor(u, flow)), gaps: await gapsOf(flow) };
         if (hodOpen) return { ...base, answers: {}, flow: { areas: flow.areas || {}, lines: {}, names: flow.names || {}, ...(flow.lead ? { lead: flow.lead } : {}) }, files: [], hod_view: true,
           ...(await peopleFor(u, flow)), gaps: await gapsOf(flow), progress: areaProgress(auditLines(DATA, cfg), answers) };
@@ -785,7 +786,8 @@ export function createApp(deps) {
             ans: v.ans || null, ver: v.ver || null, rev: v.rev || null, auditor: pname[g.answerer] || '', auditor_dept: g.dept, verifier: pname[g.verifier] || '', verifier_dept: g.vdept,
             reverifier: pname[g.reverifier] || '', reverifier_dept: g.rdept };
         });
-        return { total: lines.length, counts, decided, ready: decided === lines.length && open, status: a.status, not_met, gaps: open ? await gapsOf(flow) : [] };
+        return { total: lines.length, counts, decided, ready: decided === lines.length && open, status: a.status, not_met, gaps: open ? await gapsOf(flow) : [],
+          left_out: open ? null : (await leftOutAudits(sql, [a.id])).get(a.id) || null }; // D62
       }
       if (sub === '/files' && subId) {
         const [f] = await sql`select * from attachments where id = ${+subId} and audit_id = ${a.id} and removed_at is null`;
@@ -986,6 +988,15 @@ export function createApp(deps) {
       await save({ status: 'closed' }); await trail(db, u, a.id, '', 'audit closed', 'open', 'closed', { 'approved by': u.name, ...(comment ? { comment } : {}) });
       return { ok: true };
     }
+    if (sub === '/leaveout') { // D62: the HoD leaves a CLOSED audit out of the reports (e.g. a test audit), with a reason; or includes it again
+      qaOnly(u, 'Only the HoD can leave an audit out of the reports.'); if (a.status !== 'closed') throw new HttpErr(409, 'Only a closed audit can be left out of the reports.');
+      const reason = str(b.reason, 1000); const out = b.leave_out !== false;
+      if (!reason) throw new HttpErr(400, out ? 'Write why this audit is left out of the reports.' : 'Write why this audit is included in the reports again.');
+      const now = (await leftOutAudits(db, [a.id])).has(a.id);
+      if (out === now) throw new HttpErr(409, now ? 'Already left out of the reports.' : 'Already included in the reports.');
+      await trail(db, u, a.id, '', out ? LEFT_OUT : INCLUDED, '', '', { reason });
+      return { ok: true, left_out: out };
+    }
     if (sub === '/reopen') {
       qaOnly(u, 'Only the HoD can re-open the audit.'); if (a.status !== 'closed') throw new HttpErr(409, a.status === 'open' ? 'Already open.' : 'A withdrawn audit stays as it was.');
       const reason = str(b.reason, 2000); if (!reason) throw new HttpErr(400, 'Write why the audit is re-opened.');
@@ -1119,7 +1130,7 @@ export function createApp(deps) {
       });
       return send(res, 200, { id });
     }
-    mm = p.match(/^\/api\/audits\/(\d+)(\/export\.(?:xlsx|pdf)|\/(?:assign|start|line|close|reopen|trail|risk|auto|closing|runs|files|sop|capas)(?:\/\d+)?|\/runs\/\d+\/export\.xlsx)?$/);
+    mm = p.match(/^\/api\/audits\/(\d+)(\/export\.(?:xlsx|pdf)|\/(?:assign|start|line|close|reopen|leaveout|trail|risk|auto|closing|runs|files|sop|capas)(?:\/\d+)?|\/runs\/\d+\/export\.xlsx)?$/);
     if (mm) {
       const id = +mm[1]; const sub0 = mm[2] || '';
       const [, sub, subId, tail] = /^(\/[a-z.]+|)(?:\/(\d+)(\/export\.xlsx)?)?$/.exec(sub0) || ['', sub0, null, null];

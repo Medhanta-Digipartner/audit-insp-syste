@@ -63,6 +63,8 @@ test('record an audit, observations, repeats across audits; changes need a reaso
     assert.equal(r.status, 200, JSON.stringify(r.j)); obs.push(r.j.id);
   }
   const d = (await C.vw('GET', '/api/external/' + fda)).j;
+  // D62: the audit's own departments (the print view and "Edit details" use them); the whole list is all_departments
+  assert.deepEqual(d.departments, ['Production', 'Quality Control']); assert.ok(d.all_departments.includes('Warehouse'));
   assert.equal(d.observations.length, 3); assert.deepEqual(d.observations.map((o) => o.no), [1, 2, 3]);
   assert.equal(d.observations[0].response_due, '2026-11-27', 'the audit\'s response date by default');
   assert.equal(d.observations[0].repeat.length, 1, 'same department + alike words in the 2024 audit = repeat');
@@ -88,7 +90,10 @@ test('Draft with AI (the same CAPA expert), check, review, approve by another pe
   const st = (await C.qa2('POST', `/api/external/${fda}/observations/${obs[0]}/draft`, {})).j; assert.equal(st.status, 'running');
   const r = await wait(C.qa2, st.job);
   assert.equal(r.status, 'ok'); assert.equal(r.kind, 'compliance'); assert.equal(r.note, 'AI draft – check it');
-  assert.match(r.draft.corrective, /Lock all labels/); assert.match(r.draft.preventive, /issue log/); assert.match(r.draft.correction, /Quarantine/); assert.ok(r.draft.root_cause);
+  assert.match(r.draft.corrective, /Lock all labels/); assert.match(r.draft.preventive, /issue log/); assert.match(r.draft.correction, /Quarantine/);
+  // D62: the engine gives no root cause: never its risk statements in "Root cause"; an empty box and a hint instead
+  assert.equal(r.draft.root_cause, ''); assert.match(r.root_cause_hint, /^AI gave no root cause — fill it in/); assert.match(r.root_cause_hint, /Loose labels/);
+  r.draft.root_cause = 'Label store was not controlled (no issue log).';
   const [u] = await db`select feature, line_key from ai_usage order by id desc limit 1`; assert.deepEqual({ ...u }, { feature: 'risk', line_key: 'E:' + obs[0] }, 'spend on the risk ledger');
   const people = (await C.qa2('GET', '/api/external/people?q=Omkar')).j; assert.equal(people[0].id, U.own);
   // the AI text saved as it came: an AI draft until a person marks it checked
@@ -127,6 +132,16 @@ test('Send CAPAs to QMS; owner, TCD, status and extensions from QMS; overdue; cl
     values (${'QCAPA-2026-09' + i}, 'in_progress', 'Being implemented', ${ref}, ${'QMS Owner ' + i}, 'clear.auto', ${i === 1 ? '2026-12-01' : '2027-03-31'})`;
   await P.qmsSu`insert into qcapa_ext (capa_number, old_due_date, new_due_date, reason, changed_by) values ('QCAPA-2026-091', '2026-11-20', '2026-12-01', 'Vendor delay for the new software version', 'QMS Owner 1')`;
   d = (await C.hod('GET', '/api/external/' + fda)).j;
+  // D62: before QMS plans a CAPA its owner_name is the raiser (CLEAR itself): no owner, "Being planned in QMS"
+  await P.qmsSu`update qcapa set plan_owner_name = null, owner_name = 'Medhanta CLEAR (automatic)' where capa_number = 'QCAPA-2026-092'`;
+  d = (await C.hod('GET', '/api/external/' + fda)).j;
+  const c2 = d.observations[2].capa;
+  assert.equal(c2.state, 'open'); assert.equal(c2.owner, ''); assert.equal(c2.owner_pending, true); assert.equal(c2.owner_text, 'Being planned in QMS');
+  const g2 = (await C.hod('GET', '/api/gaps')).j.items.find((x) => x.key === 'E:' + obs[2]);
+  assert.equal(g2.capa.owner, ''); assert.equal(g2.capa.owner_text, 'Being planned in QMS', 'gap assessment: same rule');
+  await P.qmsSu`update qcapa set plan_owner_name = 'QMS Owner 2' where capa_number = 'QCAPA-2026-092'`;
+  d = (await C.hod('GET', '/api/external/' + fda)).j;
+  assert.equal(d.observations[2].capa.owner_text, 'QMS Owner 2'); assert.equal(d.observations[2].capa.owner_pending, false);
   const c0 = d.observations[0].capa, c1 = d.observations[1].capa;
   assert.equal(c0.state, 'open'); assert.equal(c0.qms_number, 'QCAPA-2026-090'); assert.equal(c0.owner, 'QMS Owner 0'); assert.equal(c0.tcd, '2027-03-31'); assert.equal(c0.from_qms, true);
   assert.equal(c1.tcd, '2026-12-01'); assert.equal(c1.overdue, true, 'QMS TCD passed'); assert.equal(d.observations[1].overdue, true);
@@ -183,6 +198,8 @@ test('browser: list, audit page with Draft with AI, report print view (1440 px a
         await pg.locator('.obs-card button', { hasText: 'Draft with AI' }).first().click();
         await pg.waitForSelector('.obs-card .pill:has-text("AI draft – check it")');
         assert.match(await pg.locator('.obs-card textarea[name=corrective]').first().inputValue(), /Lock all labels/);
+        assert.match(await pg.locator('.obs-card .aihint').first().innerText(), /AI gave no root cause/, 'D62: hint, root cause left empty');
+        assert.equal(await pg.locator('.obs-card textarea[name=root_cause]').first().inputValue(), '');
         await pg.locator('.obs-card input[name=tcd]').first().fill('2027-01-15');
         await pg.locator('.obs-card input[type=search]').first().fill('Omkar');
         await pg.locator('.obs-card .pickres button', { hasText: 'Omkar Owner' }).first().click();
@@ -197,6 +214,10 @@ test('browser: list, audit page with Draft with AI, report print view (1440 px a
       if (shots) await pg.screenshot({ path: `${shots}/external-fda-${tag}.png`, fullPage: true });
       await pg.goto(P.base + '/#/extreport/' + fda); await pg.waitForSelector('.extrep');
       assert.ok(await pg.locator('.extrep', { hasText: 'Asha Approver' }).count(), 'signature block');
+      // D62: plant-time dates, one style ("27 Dec 2026, 16:36 IST"), never the browser's US style
+      const rtext = await pg.locator('.extrep').innerText();
+      assert.match(rtext, /\d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} IST/); assert.doesNotMatch(rtext, /\b(AM|PM)\b|[A-Z][a-z]{2} \d{1,2}, \d{4}/);
+      assert.equal(await pg.locator('.extrep tr', { hasText: 'Departments' }).locator('td').innerText(), 'Production, Quality Control', 'D62: the audit\'s own departments');
       if (shots) await pg.screenshot({ path: `${shots}/external-report-${tag}.png`, fullPage: true });
       await ctx.close();
     }

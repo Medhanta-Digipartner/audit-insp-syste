@@ -63,6 +63,17 @@ export function findRepeats(list) {
   return out;
 }
 
+// "Leave out of reports" (fix 27 Dec 2026, D62): the HoD marks a CLOSED internal audit (e.g. a test audit made while
+// setting up) as left out of the reports, with a reason; "Include again" takes it back. Both are audit_trail rows
+// (insert-only); the latest one decides. The audit itself stays as it was. Gap assessment and the schedule's coverage
+// skip audits left out. Returns Map(audit id -> { reason, by, at }) of the audits left out now.
+export const LEFT_OUT = 'left out of reports', INCLUDED = 'included in reports again';
+export async function leftOutAudits(db, ids = null) {
+  const rows = await db`select distinct on (object_id) object_id, action, user_name, at, detail from audit_trail
+    where object_type = 'audit' and action in (${LEFT_OUT}, ${INCLUDED}) ${ids ? db`and object_id = any(${ids}::bigint[])` : db``} order by object_id, id desc`;
+  return new Map(rows.filter((r) => r.action === LEFT_OUT).map((r) => [Number(r.object_id), { reason: r.detail?.reason || '', by: r.user_name, at: isoStr(r.at) }]));
+}
+
 // QMS CAPAs by CLEAR reference (qms report.capa_v1: number, status, owner = the plan's CAPA owner else the raiser, TCD =
 // the plan's CAPA due date; capa_extension_v1: the due-date moves). Never throws for a missing / cut link: off = why.
 const CAPA_RANK = { closed: 4, effectiveness_check: 4, in_progress: 4, open: 2, cancelled: 1 };
@@ -71,7 +82,9 @@ export async function qmsCapas(links, refs, ConnectionOff) {
   if (!linked) return { map, linked, off: '' };
   if (!refs.length) return { map, linked, off: '' };
   try {
-    const rows = await links.raw('QMS', (q) => q`select capa_number, status, status_text, source_ref, coalesce(plan_owner_name, owner_name) as owner,
+    // owner = the CAPA plan's owner only: before QMS plans the CAPA its owner_name is the raiser (for a CAPA CLEAR sent,
+    // "Medhanta CLEAR (automatic)"), which is nobody's task: shown as "Being planned in QMS" (fix 27 Dec 2026, D62)
+    const rows = await links.raw('QMS', (q) => q`select capa_number, status, status_text, source_ref, plan_owner_name as owner,
         coalesce(capa_due_date, due_date)::text as tcd, closed_at from report.capa_v1 where source_ref = any(${refs}::text[]) order by capa_number`);
     for (const r of rows) { const o = map.get(r.source_ref); if (!o || (CAPA_RANK[r.status] || 0) >= (CAPA_RANK[o.status] || 0)) map.set(r.source_ref, { ...r, closed_at: isoStr(r.closed_at), ext: [] }); }
   } catch (e) { if (e instanceof ConnectionOff) return { map, linked, off: e.message }; throw e; }
@@ -86,6 +99,7 @@ export async function qmsCapas(links, refs, ConnectionOff) {
   }
   return { map, linked, off: '' };
 }
+export const OWNER_PENDING = 'Being planned in QMS';
 export const capaOpen = (q) => q && !['closed', 'cancelled'].includes(q.status);
 
 /** One CAPA's state for the screens: sent / QMS number, status, owner, TCD, extensions, overdue. local = the CLEAR values. */
@@ -94,9 +108,11 @@ export function capaView(send, q, off, local, capaLink, now = today()) {
   const fromQms = !!q && q.status !== 'cancelled';
   const owner = fromQms ? q.owner || '' : local.owner || ''; const tcd = fromQms ? q.tcd || null : local.tcd || null;
   const open = fromQms ? capaOpen(q) : local.open;
+  // a QMS CAPA with no plan owner yet: QMS is still planning it (no owner to show; never the raiser's name)
+  const ownerPending = fromQms && !q.owner && capaOpen(q);
   return { state, ref: send?.ref || '', sent_at: send ? isoStr(send.sent_at) : null, sent_by: send?.sent_by || '',
     qms_number: q?.capa_number || '', qms_status: q?.status_text || '', qms_link: q?.capa_number && capaLink ? capaLink(q.capa_number) : '',
-    owner, tcd, from_qms: fromQms, extensions: q?.ext || [], overdue: !!(open && tcd && tcd < now) };
+    owner, owner_pending: ownerPending, owner_text: owner || (ownerPending ? OWNER_PENDING : ''), tcd, from_qms: fromQms, extensions: q?.ext || [], overdue: !!(open && tcd && tcd < now) };
 }
 
 // ---------- External audit routes ----------
@@ -192,13 +208,21 @@ export function externalApi(ctx) {
     const input = { question: o.text.slice(0, 1500), clauses: o.sop_ref ? [{ ref: o.sop_ref, text: `${TYPES[a.audit_type]} by ${a.agency}: ${o.text}`.slice(0, 3000) }] : [],
       status: 'Not', observation: `${CLASS_LABEL[o.classification]} observation of an external ${TYPES[a.audit_type].toLowerCase()} (${a.agency}): ${o.text}`.slice(0, 4000),
       evidence: '', grade: o.classification === 'critical' ? 'critical' : o.classification === 'major' ? 'major' : 'other', plant_types: [], names };
+    // The risk engine (fixadvice/risk/live) answers risks (what could go wrong, its level and the reason for the level),
+    // "do now" actions and fixes per risk: it gives NO root cause. A risk statement is not a cause, so it is never put in
+    // "Root cause" (fix 27 Dec 2026, D62): an engine cause (root_cause, or a cause per risk) is used when there is one,
+    // else the box stays empty with a hint and the people fill it in (the report cannot be reviewed without it).
+    const txt = (x) => (typeof x === 'string' ? x.trim() : '');
     const shape = (r) => {
       const s = riskShape(r); if (s.status !== 'ok') return s;
       const risks = s.risks;
+      const causes = [txt(r.root_cause), ...(Array.isArray(r.risks) ? r.risks : []).map((x) => txt(x?.root_cause) || txt(x?.cause))].filter(Boolean);
+      const root = [...new Set(causes)].slice(0, 3).join('\n').slice(0, 4000);
       return { status: 'ok', kind: 'compliance', level: s.overall?.level || risks[0]?.level || '', note: 'AI draft – check it',
-        draft: { root_cause: risks.slice(0, 2).map((x) => x.basis ? `${x.risk} ${x.basis}` : x.risk).join('\n').slice(0, 4000),
+        draft: { root_cause: root,
           correction: s.now.map((x) => '• ' + x).join('\n').slice(0, 4000), corrective: (risks[0]?.mitigation || '').slice(0, 4000),
-          preventive: risks.slice(1).map((x) => x.mitigation).filter(Boolean).join('\n').slice(0, 4000) } };
+          preventive: risks.slice(1).map((x) => x.mitigation).filter(Boolean).join('\n').slice(0, 4000) },
+        ...(root ? {} : { root_cause_hint: `AI gave no root cause — fill it in. The risks it saw (not causes): ${risks.slice(0, 2).map((x) => x.risk).join(' ')}`.slice(0, 1200) }) };
     };
     return aiStart('risk', u, { audit: null, key: 'E:' + o.id }, () => aiPost(AI, '/risk', input, 20 * 60_000), shape);
   }
@@ -219,7 +243,7 @@ export function externalApi(ctx) {
     const { obs, off, linked } = await observations([id]);
     const tr = (await sql`select action, user_name, at, detail from audit_trail where object_type = 'external' and object_id = ${id} order by id`)
       .map((t) => ({ action: t.action, by: t.user_name, at: isoStr(t.at), detail: t.detail || {} }));
-    return { ...auditOut(a), observations: obs, summary: summary(obs), qms: { linked, off }, trail: tr, rights: sectionRights(u), ai: aiOn('risk'), departments: await depts(),
+    return { ...auditOut(a), observations: obs, summary: summary(obs), qms: { linked, off }, trail: tr, rights: sectionRights(u), ai: aiOn('risk'), all_departments: await depts(), // the audit's own departments stay in departments (fix D62)
       people_linked: !!links?.linked('employee') };
   }
 

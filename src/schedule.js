@@ -3,10 +3,11 @@
 // or lead auditor change and a cancel need a reason (audit_trail, object_type 'schedule'); everyone in CLEAR sees it.
 // From an entry the HoD makes the template (the existing template editor, pre-filled); the template links the entry to
 // the real audit, so its status follows: planned -> template made -> in progress -> closed; overdue = date passed and not
-// closed. The lead auditor must be qualified (src/quals.js): never qualified = refused (setting), otherwise a warning.
+// closed (planned date before today, plant date; D62). The lead auditor must be qualified (src/quals.js): never qualified = refused (setting), otherwise a warning.
 import { isUuid, ConnectionOff } from './core-links.js';
 import { roleOf } from '../public/select.js';
 import { istToday } from './quals.js';
+import { leftOutAudits } from './external.js';
 
 const dstr = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v ? String(v).slice(0, 10) : null);
 
@@ -44,9 +45,29 @@ export function scheduleApi({ sql, holders, quals, depts, HttpErr, str }) {
       const stage = r.cancelled_at ? 'cancelled' : r.audit_status === 'closed' ? 'closed' : r.audit_id && r.audit_planned !== 'true' ? 'in_progress' : r.template_id ? 'template' : 'planned';
       return { id: Number(r.id), department: r.department, planned_date: planned, lead_id: r.lead_id, lead_name: r.lead_name, note: r.note, stage,
         overdue: !['closed', 'cancelled'].includes(stage) && planned < today, template_id: r.template_id == null ? null : Number(r.template_id), template_name: r.template_name || null,
-        audit_id: r.audit_id == null ? null : Number(r.audit_id), closed_on: r.audit_status === 'closed' && r.closed_at ? r.closed_at.toISOString().slice(0, 10) : null,
+        audit_id: r.audit_id == null ? null : Number(r.audit_id), closed_on: r.audit_status === 'closed' && r.closed_at ? new Date(r.closed_at.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10) : null,
         cancel_reason: r.cancel_reason || null, created_by: r.created_by };
     });
+  }
+
+  // The last closing date (plant date) per department of the CLOSED internal audits (D62): an audit counts for a department
+  // when its schedule entry is that department, or when the audit's own departments include it (the auditee department
+  // the lead auditor gave an area or a point: flow.areas / flow.lines). So an audit closed outside the schedule counts
+  // too. Audits the HoD left out of the reports (test audits) do not count.
+  async function lastClosedByDept() {
+    const rows = await sql`select a.id, a.flow, (select max(at) from audit_trail x where x.object_type = 'audit' and x.object_id = a.id and x.action = 'audit closed') as closed_at,
+        (select array_agg(e.department) from schedule_entries e where e.template_id = a.template_id and e.cancelled_at is null) as sched
+      from audits a where a.status = 'closed' and a.flow is not null`;
+    const skip = await leftOutAudits(sql);
+    const out = new Map();
+    for (const r of rows) {
+      if (!r.closed_at || skip.has(Number(r.id))) continue;
+      const day = new Date(r.closed_at.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
+      const f = r.flow || {}; const ds = new Set(r.sched || []);
+      for (const g of [...Object.values(f.areas || {}), ...Object.values(f.lines || {})]) if (g && typeof g.dept === 'string' && g.dept) ds.add(g.dept);
+      for (const d of ds) if (!out.has(d) || out.get(d) < day) out.set(d, day);
+    }
+    return out;
   }
 
   async function route(p, m, u, body, url) {
@@ -55,16 +76,19 @@ export function scheduleApi({ sql, holders, quals, depts, HttpErr, str }) {
       const today = istToday();
       const year = Number(url.searchParams.get('year')) || Number(today.slice(0, 4));
       if (year < 2000 || year > 2100) throw new HttpErr(400, 'Year out of range.');
-      const list = await entries(sql`(extract(year from e.planned_date) = ${year} or (e.cancelled_at is null and e.planned_date < ${`${year}-01-01`} and e.template_id is null))`);
+      // entries of earlier years still open AND overdue (planned date before today, plant date): shown in an extra box
+      // and counted as overdue. An earlier-year entry not due yet (viewing next year in late December) is not overdue (D62).
+      const list = await entries(sql`(extract(year from e.planned_date) = ${year} or (e.cancelled_at is null and e.planned_date < ${`${year}-01-01`} and e.planned_date < ${today}))`);
       const inYear = list.filter((e) => e.planned_date.startsWith(String(year)));
-      const late = list.filter((e) => !e.planned_date.startsWith(String(year))); // older entries still open and not started: shown as overdue
-      // coverage (EU GMP Ch. 9 / Schedule M: every department at least once a year): planned this year, and closed in the last 12 months
+      const late = list.filter((e) => !e.planned_date.startsWith(String(year)) && e.overdue);
+      // coverage (EU GMP Ch. 9 / Schedule M: every department at least once a year): planned this year, and the last
+      // closed internal audit of the department in the last 12 months
       const yearAgo = new Date(Date.parse(today + 'T00:00:00Z') - 365 * 86400e3).toISOString().slice(0, 10);
-      const closedRecent = await entries(sql`e.template_id is not null and e.cancelled_at is null`);
+      const lastBy = await lastClosedByDept();
       const deps = await depts();
       const coverage = deps.map((d) => {
         const mine = inYear.filter((e) => e.department === d && e.stage !== 'cancelled');
-        const last = closedRecent.filter((e) => e.department === d && e.closed_on).map((e) => e.closed_on).sort().pop() || null;
+        const last = lastBy.get(d) || null;
         return { department: d, planned: mine.length, closed: mine.filter((e) => e.stage === 'closed').length, last_closed: last, audited_12m: !!last && last >= yearAgo };
       });
       let leads = [];

@@ -3,10 +3,12 @@
 //  - internal audits: every point of a CLOSED internal audit answered Not / Partially / Conditionally compliant (results
 //    are final at closing; open audits stay need-to-know), its department (the area's auditee department, else the GMP
 //    area), classification from its grade, CAPA from QMS by the CAPA CLEAR sent (capa_sends);
-//  - external audits: every observation, with its CAPA (QMS when sent, else the compliance report's owner and TCD);
+//    (an audit the HoD left out of the reports, e.g. a test audit, is skipped: D62);
+//  - external audits: every observation, with its CAPA (QMS when sent, else the compliance report's owner and TCD; a QMS
+//    CAPA not planned yet has no owner: "Being planned in QMS", D62);
 //  - vendor audits (own tab): the observations given to suppliers after issue, the supplier's target date as TCD.
 // Repeat gaps: internal + external gaps of different audits with the same department or GMP area and alike words.
-import { sectionRights, qmsCapas, capaView, findRepeats, today, dayStr } from './external.js';
+import { sectionRights, qmsCapas, capaView, findRepeats, today, dayStr, leftOutAudits } from './external.js';
 
 export function gapsApi(ctx) {
   const { sql, links, HttpErr, ConnectionOff, DATA, auditLines, assigneeOf, NOT_MET, lineTitle, AREA_NAMES, capaLink } = ctx;
@@ -15,7 +17,9 @@ export function gapsApi(ctx) {
   async function items() {
     const now = today(); const out = [];
     // internal audits (closed)
-    const audits = await sql`select id, name, audit_date, config, answers, flow, updated from audits where flow is not null and status = 'closed' order by id`;
+    // audits the HoD left out of the reports (test audits, D62) are skipped
+    const skip = await leftOutAudits(sql);
+    const audits = (await sql`select id, name, audit_date, config, answers, flow, updated from audits where flow is not null and status = 'closed' order by id`).filter((a) => !skip.has(Number(a.id)));
     const sends = await sql`select distinct on (audit_id, line_key) audit_id, line_key, ref, sent_at, sent_by from capa_sends order by audit_id, line_key, attempt desc`;
     const sendBy = new Map(sends.map((s) => [`${s.audit_id}|${s.line_key}`, s]));
     const extSends = await sql`select distinct on (s.obs_id) s.obs_id, s.ref, s.sent_at, s.sent_by from ext_capa_sends s order by s.obs_id, s.attempt desc`;

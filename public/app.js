@@ -2,7 +2,7 @@
 // Round 1 (10 Dec 2026): the CLEAR website's roles flow (web/public) with the platform parts: sign-on through Medhanta,
 // server clock + simulated-plant bar, people / rooms / equipment / products picked from Medhanta, withdraw (MED-11).
 import { ROLES, MARKETS, AREA_NAMES, AUDIENCE_LABELS, ANSWERS, GRADES, POS, NEG, answersFor, selectItems, selectPoints, selectOthers, otherKey, auditLines, lineStats, modeOf, findItems, askQuestionFor, PART, STATES, riskText, assigneeOf, stateOf, canUse } from './select.js';
-import { setServerTime, serverNow } from './clock.js';
+import { setServerTime, serverNow, fmtWhen } from './clock.js';
 import { viewFlowAudit, viewTrail, viewTeam, viewAssistant, viewRun, viewClosing } from './flow.js'; // internal audit flow (owner 29 Nov 2026; roles, Audit Assistant, closing 9 Dec)
 import { askConfirm, tell, askText, pageHead, stepper, taskCards, section, listRow, pill, req, backLink, moreMenu } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 import { fieldRoute } from './field.js'; // field mode: phone screens at /field (owner 16 Dec 2026)
@@ -72,7 +72,7 @@ export async function call(method, url, body) {
   if (!r.ok) throw Object.assign(new Error(j?.error || 'Error ' + r.status), { status: r.status });
   return j;
 }
-export const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '');
+export const fmtDate = (s) => fmtWhen(s); // plant time, one style on every screen (D62)
 export { serverNow };
 // /api/health (no session needed) is read once: the server's clock and whether this is a simulated plant, which every
 // screen then says (the sign-in screen too).
@@ -186,7 +186,7 @@ function drawNav(view) {
   }
   const items = [['#/definitions', 'Definitions', 'definitions'], ['#/ask', 'Ask', 'ask'], ['#/fix', 'Fix advice', 'fix'], ['#/team', 'Team', 'team']]
     .filter(([, , v]) => pageOn(v)).map(([hr, l, v]) => a(hr, l, v));
-  const me = a('#/account', ME.name || ME.login, 'account'); me.classList.add('me');
+  const me = h('a', { href: '#/account', class: 'me' + (view === 'account' ? ' on' : ''), title: ME.name || ME.login }, h('span', { class: 'me-n' }, ME.name || ME.login)); // phone: initials only (D62)
   me.dataset.i = (ME.name || ME.login || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
   $nav.replaceChildren(...items, me, // home = the Internal audit section (D58)
     h('button', { onclick: async () => { const r = await call('POST', '/api/logout'); ME = null; takeNext(); if (r?.logoutUrl) { location.href = r.logoutUrl; return; } location.hash = '#/login'; } }, 'Log out'));
@@ -962,7 +962,7 @@ async function viewPrint(id) {
     h('p', {}, h('b', {}, `${s.total} ${mode === 'points' ? 'lines (audit points + other requirements)' : 'check points'}: ${mode === 'points' ? 'Compliant/Yes' : 'Yes'} ${s.yes} · ${mode === 'points' ? 'Not compliant/No' : 'No'} ${s.no} · N/A ${s.na} · not answered ${s.total - s.yes - s.no - s.na}`)),
     tb,
     rem.length ? [h('h2', {}, 'Removed from the template'), h('table', {}, h('tr', {}, h('th', {}, 'Removed'), h('th', {}, 'Reason')), rem.map(([k, why]) => h('tr', {}, h('td', {}, remName(k)), h('td', {}, why))))] : null,
-    h('p', { class: 'small muted' }, `Printed ${serverNow().toLocaleString()} · Medhanta CLEAR · library ${a.data_version}. Not affiliated with or endorsed by CDSCO, the European Commission, US FDA, WHO or PIC/S.`)));
+    h('p', { class: 'small muted' }, `Printed ${fmtWhen(serverNow())} · Medhanta CLEAR · library ${a.data_version}. Not affiliated with or endorsed by CDSCO, the European Commission, US FDA, WHO or PIC/S.`)));
 }
 
 // ---------- definitions ----------

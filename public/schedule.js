@@ -4,12 +4,13 @@
 // (reason required, history kept) and makes the template from an entry; everyone in CLEAR sees it. All text via h().
 import { h, add, call, ME, qa } from './app.js';
 import { pageHead, taskCards, pill, tell, listRow, section } from './ui.js';
+import { fmtDay, fmtWhen, fmtAny } from './clock.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 export const STAGE = { planned: ['Planned', 'muted', '○'], template: ['Template made', 'info', '◐'], in_progress: ['In progress', 'warn', '●'], closed: ['Closed', 'ok', '✓'], cancelled: ['Cancelled', 'muted', '–'] };
 const st = { mode: 'month', year: null, month: null, filter: 'all' }; // remembered while the page is open
-export const fmtDay = (d) => (d ? new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+export { fmtDay } from './clock.js'; // plant-time dates, one style everywhere (D62)
 const initials = (n) => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 const QTONE = { qualified: 'ok', due: 'warn', expired: 'bad', not_qualified: 'bad', unknown: 'muted' };
 export const qualPill = (q) => (q ? pill(q.status_text, QTONE[q.status] || 'muted') : null);
@@ -21,9 +22,10 @@ export function modal(title, ...kids) {
   const box = h('div', { class: 'dlg dlg-wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('h2', { class: 'dlg-t' }, title), kids);
   const back = h('div', { class: 'dlg-back' }, box);
   const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
-  const close = () => { back.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); };
+  // D62: a route change (hash navigation, back button) closes it: it is never left over the next page
+  const close = () => { if (!back.isConnected) return; back.remove(); document.removeEventListener('keydown', key, true); window.removeEventListener('hashchange', close); prev?.focus?.(); };
   back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
-  document.addEventListener('keydown', key, true); document.body.append(back);
+  document.addEventListener('keydown', key, true); window.addEventListener('hashchange', close); document.body.append(back);
   requestAnimationFrame(() => box.querySelector('input, select, textarea, button')?.focus());
   return { close, box };
 }
@@ -40,11 +42,19 @@ export async function viewSchedule() {
   if (first) { st.year = S.year; st.month = Number(S.today.slice(5, 7)) - 1; }
   const deps = S.departments; const all = S.entries; const live = all.filter((e) => e.stage !== 'cancelled');
   const reload = () => viewSchedule();
-  const chip = (e, short = false) => {
+  const tip = (e) => `${e.department} · ${fmtDay(e.planned_date)} · lead auditor ${e.lead_name} · ${e.overdue ? 'Overdue' : STAGE[e.stage][0]}`;
+  // year grid (D62): the row is the department, so a cell shows only the status sign (coloured) and the day; the full
+  // detail is in the tooltip and a tap opens the details
+  const ychip = (e) => {
+    const k = e.overdue ? 'over' : e.stage;
+    return h('button', { type: 'button', class: 'ychip ys-' + k, title: tip(e), 'aria-label': tip(e), onclick: () => details(e) },
+      h('span', { class: 'ychip-i', 'aria-hidden': 'true' }, e.overdue ? '!' : STAGE[e.stage][2]), h('span', { class: 'ychip-d', 'aria-hidden': 'true' }, String(Number(e.planned_date.slice(8, 10)))));
+  };
+  const chip = (e) => {
     const [bg, fg] = colOf(deps, e.department);
     return h('button', { type: 'button', class: 'schip' + (e.overdue ? ' over' : '') + (e.stage === 'cancelled' ? ' cxl' : ''), style: `background:${bg};color:${fg};border-left-color:${fg}`,
-      title: `${e.department} · ${fmtDay(e.planned_date)} · lead auditor ${e.lead_name} · ${e.overdue ? 'Overdue' : STAGE[e.stage][0]}`, onclick: () => details(e) },
-    h('span', { class: 'schip-i', 'aria-hidden': 'true' }, e.overdue ? '!' : STAGE[e.stage][2]), h('span', { class: 'schip-t' }, short ? `${Number(e.planned_date.slice(8, 10))} · ${initials(e.lead_name)}` : `${e.department} · ${initials(e.lead_name)}`));
+      title: tip(e), onclick: () => details(e) },
+    h('span', { class: 'schip-i', 'aria-hidden': 'true' }, e.overdue ? '!' : STAGE[e.stage][2]), h('span', { class: 'schip-t' }, `${e.department} · ${initials(e.lead_name)}`));
   };
 
   // ---------- details of one planned audit ----------
@@ -71,8 +81,8 @@ export async function viewSchedule() {
       h('div', { class: 'dlg-b' }, h('button', { type: 'button', class: 'btn', onclick: () => m.close() }, 'Close'), acts));
     try {
       const rows = await call('GET', `/api/schedule/${e.id}/history`);
-      hist.replaceChildren(h('ol', { class: 'hist' }, rows.map((r) => h('li', {}, h('b', {}, r.action), ' · ', new Date(r.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }), ' · ', r.user_name,
-        h('div', { class: 'small muted' }, Object.entries(r.detail || {}).map(([k, v]) => `${k}: ${v && typeof v === 'object' ? `${v.from ?? '—'} → ${v.to ?? '—'}` : v}`).join(' · '))))));
+      hist.replaceChildren(h('ol', { class: 'hist' }, rows.map((r) => h('li', {}, h('b', {}, r.action), ' · ', fmtWhen(r.at), ' · ', r.user_name,
+        h('div', { class: 'small muted' }, Object.entries(r.detail || {}).map(([k, v]) => `${k}: ${v && typeof v === 'object' ? `${fmtAny(v.from) ?? '—'} → ${fmtAny(v.to) ?? '—'}` : fmtAny(v)}`).join(' · '))))));
     } catch (x) { hist.textContent = x.message; }
   }
 
@@ -147,7 +157,7 @@ export async function viewSchedule() {
       const c = S.coverage.find((x) => x.department === d);
       return h('tr', {}, h('th', { scope: 'row', class: 'ydep' }, d), MONTHS.map((mn, i) => {
         const es = all.filter((e) => e.department === d && Number(e.planned_date.slice(5, 7)) - 1 === i);
-        return h('td', { class: 'ycell' + (Number(S.today.slice(5, 7)) - 1 === i && Number(S.today.slice(0, 4)) === st.year ? ' ynow' : ''), 'data-label': mn }, es.map((e) => chip(e, true)));
+        return h('td', { class: 'ycell' + (Number(S.today.slice(5, 7)) - 1 === i && Number(S.today.slice(0, 4)) === st.year ? ' ynow' : ''), 'data-label': mn }, es.length ? h('div', { class: 'ychips' }, es.map((e) => ychip(e))) : null);
       }), h('td', { class: 'ycov', 'data-label': 'Coverage' }, c.planned ? pill(`${c.planned} planned`, 'info') : pill('Not planned this year', 'bad'), ' ',
         c.audited_12m ? pill('Audited ' + fmtDay(c.last_closed), 'ok') : pill('Not audited in 12 months', 'warn')));
     });
@@ -165,16 +175,17 @@ export async function viewSchedule() {
       lines: [h('div', { class: 'small muted' }, h('span', { class: 'dot', style: `background:${fg}`, 'aria-hidden': 'true' }), ` ${fmtDay(e.planned_date)} · lead auditor ${e.lead_name}`, e.note ? ' · ' + e.note : '', e.closed_on ? ' · closed ' + fmtDay(e.closed_on) : '')],
       actions: [h('button', { type: 'button', class: 'btn sm' + (S.can_manage && e.stage === 'planned' ? ' pri' : ''), style: `--dc:${bg}`, onclick: () => details(e) }, S.can_manage && e.stage === 'planned' ? 'Open' : 'Details')] });
   }
-  const older = S.older_open.length ? h('div', { class: 'panel warnbox' }, h('b', {}, `${S.older_open.length} planned audit${S.older_open.length > 1 ? 's' : ''} from earlier years not done yet`),
-    h('div', { class: 'list' }, S.older_open.map((e) => row(e)))) : null;
-  const legend = h('div', { class: 'slegend small muted' }, Object.entries(STAGE).map(([k, [l, , i]]) => h('span', {}, h('b', { 'aria-hidden': 'true' }, i), ' ', l)), h('span', {}, h('b', { class: 'over-i', 'aria-hidden': 'true' }, '!'), ' Overdue'));
+  const olderOver = S.older_open.filter((e) => e.overdue); // D62: only earlier-year entries really overdue (date before today)
+  const older = olderOver.length ? h('div', { class: 'panel warnbox' }, h('b', {}, `${olderOver.length} planned audit${olderOver.length > 1 ? 's' : ''} from earlier years overdue`),
+    h('div', { class: 'list' }, olderOver.map((e) => row(e)))) : null;
+  const legend = h('div', { class: 'slegend small muted' + (st.mode === 'year' ? ' ylegend' : '') }, Object.entries(STAGE).map(([k, [l, , i]]) => h('span', {}, h('b', { class: 'ys-' + k, 'aria-hidden': 'true' }, i), ' ', l)), h('span', {}, h('b', { class: 'over-i ys-over', 'aria-hidden': 'true' }, '!'), ' Overdue'));
   add($app.replaceChildren() || $app,
     pageHead('Audit schedule', 'Internal audits planned per department: when, and which lead auditor is responsible. Every department at least once a year (self-inspection: EU GMP Chapter 9, Schedule M).',
       S.can_manage ? h('button', { type: 'button', class: 'btn pri', onclick: () => form(null) }, '+ Plan an audit') : null),
     taskCards([
       mine != null ? { n: mine, label: 'Planned audits you lead', hint: 'Lead auditor: you', tone: 'info', onclick: () => { st.mode = 'list'; st.filter = 'open'; reload(); } } : null,
       { n: live.length, label: `Planned in ${st.year}`, hint: `${live.filter((e) => e.stage === 'closed').length} closed`, tone: 'info', onclick: () => { st.mode = 'list'; st.filter = 'all'; reload(); } },
-      { n: live.filter((e) => e.overdue).length + S.older_open.length, label: 'Overdue', hint: 'Planned date passed, audit not closed', tone: 'todo', onclick: () => { st.mode = 'list'; st.filter = 'overdue'; reload(); } },
+      { n: live.filter((e) => e.overdue).length + S.older_open.filter((e) => e.overdue).length, label: 'Overdue', hint: 'Planned date passed, audit not closed', tone: 'todo', onclick: () => { st.mode = 'list'; st.filter = 'overdue'; reload(); } },
       { n: notPlanned.length, label: 'Departments not planned', hint: notPlanned.length ? notPlanned.map((c) => c.department).join(', ') : `Every department is planned in ${st.year}`, tone: 'todo', onclick: () => setMode('year') },
       { n: notAudited.length, label: 'Not audited in 12 months', hint: notAudited.length ? notAudited.map((c) => c.department).join(', ') : 'All departments covered', tone: 'todo', onclick: () => setMode('year') }]),
     older,

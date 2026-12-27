@@ -108,3 +108,6 @@ table.modb-table input[type=text] { width: 100%; }
   .gap-charts { grid-template-columns: 1fr 1fr; }
   .obs-card, .extrep-obs { break-inside: avoid; }
 }
+/* D62: the AI draft gives no root cause: a hint under the box */
+.modb .aihint { display: block; margin-top: 4px; padding: 6px 10px; border-left: 3px solid var(--amber); background: var(--warn-soft); color: var(--warn); border-radius: 6px; }
+.modb .aihint[hidden] { display: none; }

@@ -73,7 +73,7 @@ export async function viewGaps() {
             x.repeat?.length ? h('div', { class: 'small' }, pill('Repeat', 'warn'), ' seen in ', x.repeat.map((r) => `${r.audit} (${fmtDay(r.date)})`).join('; ')) : null,
             h('div', { class: 'small muted' }, x.topic)),
           h('td', { 'data-label': 'Source' }, SRC[x.source]), h('td', { 'data-label': F.tab === 'vendor' ? 'Supplier' : 'Department' }, x.dept || '—'), h('td', { 'data-label': 'Class' }, classPill(x.classification)),
-          h('td', { 'data-label': 'CAPA' }, capaText(x)), h('td', { 'data-label': 'Owner' }, x.capa.owner || '—'), h('td', { 'data-label': 'TCD' }, fmtDay(x.capa.tcd) || '—'),
+          h('td', { 'data-label': 'CAPA' }, capaText(x)), h('td', { 'data-label': 'Owner' }, x.capa.owner_text || x.capa.owner || '—'), h('td', { 'data-label': 'TCD' }, fmtDay(x.capa.tcd) || '—'),
           h('td', { 'data-label': 'Status' }, x.status === 'closed' ? pill('Closed', 'ok') : x.overdue ? pill('Overdue', 'bad') : pill('Open', 'warn'))))))));
   }
   const capaText = (x) => (x.capa.supplier ? (x.capa.state === 'open' ? 'Supplier CAPA accepted' : 'Waiting for the supplier')
@@ -82,7 +82,7 @@ export async function viewGaps() {
   function csv() {
     const L = shown(); const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const head = ['Source', 'Audit', 'Date', F.tab === 'vendor' ? 'Supplier' : 'Department', 'GMP area / topic', 'Finding', 'Gap', 'Classification', 'Status', 'Overdue', 'Repeat', 'CAPA', 'CAPA status', 'Owner', 'TCD'];
-    const lines = L.map((x) => [SRC[x.source], x.audit, x.date, x.dept, x.topic, x.finding, x.text, x.classification, x.status, x.overdue ? 'yes' : '', x.repeat?.length ? 'yes' : '', x.capa.qms_number || '', x.capa.qms_status || x.capa.state, x.capa.owner || '', x.capa.tcd || ''].map(q).join(','));
+    const lines = L.map((x) => [SRC[x.source], x.audit, x.date, x.dept, x.topic, x.finding, x.text, x.classification, x.status, x.overdue ? 'yes' : '', x.repeat?.length ? 'yes' : '', x.capa.qms_number || '', x.capa.qms_status || x.capa.state, x.capa.owner_text || x.capa.owner || '', x.capa.tcd || ''].map(q).join(','));
     const blob = new Blob([head.join(',') + '\n' + lines.join('\n') + '\n'], { type: 'text/csv' });
     const a = h('a', { href: URL.createObjectURL(blob), download: `gap-assessment-${d.today}.csv` }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }

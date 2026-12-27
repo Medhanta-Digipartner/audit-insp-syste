@@ -5,7 +5,8 @@
 // and the settings (reason required, history kept). qualNote(): the warning line of the team assignment. All text via h().
 import { h, add, call } from './app.js';
 import { pageHead, taskCards, pill } from './ui.js';
-import { modal, fmtDay, qualPill } from './schedule.js';
+import { modal, qualPill } from './schedule.js';
+import { fmtDay, fmtWhen } from './clock.js';
 
 const CELL = { ok: ['✓', 'ok', 'Valid'], due: ['!', 'warn', 'Due'], expired: ['✕', 'bad', 'Expired'], missing: ['—', 'none', 'Not passed'], failed: ['✕', 'bad', 'Failed'], unknown: ['?', 'none', 'TIDE off'] };
 const field = (label, input, required, hint) => h('label', { class: 'f' }, h('span', {}, label, required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null), input, hint ? h('span', { class: 'small muted' }, hint) : null);
@@ -37,8 +38,8 @@ export async function viewQuals() {
     const c = p.cells[it.code];
     if (!c.required && c.state === 'missing') return h('td', { class: 'qc qc-na', 'data-label': it.title }, h('span', { class: 'small muted' }, 'lead only'));
     const [sym, tone, word] = CELL[c.state] || CELL.missing; const b = c.best;
-    return h('td', { class: 'qc qc-' + tone, 'data-label': it.title, title: `${it.title}: ${word}${b ? ` · ${b.source} · ${fmtDay(b.date)}${b.valid_until ? ' · valid until ' + fmtDay(b.valid_until) : ''}` : ''}` },
-      h('span', { class: 'qsym', 'aria-hidden': 'true' }, sym), h('span', { class: 'qtxt' }, b && b.passed ? (c.state === 'expired' ? 'Expired ' : '') + dshort(b.valid_until) : word),
+    return h('td', { class: 'qc qc-' + tone + (c.state === 'expired' ? ' qc-x' : ''), 'data-label': it.title, title: `${it.title}: ${word}${b ? ` · ${b.source} · ${fmtDay(b.date)}${b.valid_until ? ' · valid until ' + fmtDay(b.valid_until) : ''}` : ''}` },
+      h('span', { class: 'qsym', 'aria-hidden': 'true' }, sym), h('span', { class: 'qtxt' }, b && b.passed ? [c.state === 'expired' ? 'Expired ' : '', h('span', { class: 'qd' }, dshort(b.valid_until))] : word),
       b?.score != null ? h('span', { class: 'qscore' }, `${b.score}%`) : null);
   };
   const head = h('tr', {}, h('th', { scope: 'col', class: 'qname' }, 'Auditor'), h('th', { scope: 'col' }, 'Status'), I.map((it) => h('th', { scope: 'col', class: 'qh' }, it.title, it.level === 'lead' ? h('span', { class: 'qh-l' }, 'lead auditors') : null,
@@ -49,7 +50,8 @@ export async function viewQuals() {
         h('span', { class: 'qn' }, p.name), h('span', { class: 'small muted' }, LEVEL[p.level]))),
       h('td', { class: 'qst', 'data-label': 'Status' }, qualPill(p), p.status === 'qualified' && p.valid_until ? h('div', { class: 'small muted' }, 'until ' + dshort(p.valid_until)) : null),
       I.map((it) => cell(p, it)),
-      h('td', { class: 'qexp', 'data-label': 'Audits done' }, h('b', {}, String(p.experience.total)), h('span', { class: 'qexp-d' }, `lead ${p.experience.lead} · team ${p.experience.team}${p.experience.before ? ` · +${p.experience.before} before` : ''}`)),
+      h('td', { class: 'qexp', 'data-label': 'Audits done' }, h('b', {}, String(p.experience.total)), h('span', { class: 'qexp-d' }, `lead\u00a0${p.experience.lead} · team\u00a0${p.experience.team}`), // D62: short lines that wrap, never cut
+        p.experience.before ? h('span', { class: 'qexp-d' }, `+${p.experience.before}\u00a0before CLEAR`) : null),
     );
     return openId === p.id ? [tr, h('tr', { class: 'qdet' }, h('td', { colspan: I.length + 3 }, detail(p)))] : [tr];
   });
@@ -143,7 +145,7 @@ export async function viewQuals() {
     const m = modal('Qualification history', box, h('div', { class: 'dlg-b' }, h('button', { type: 'button', class: 'btn', onclick: () => m.close() }, 'Close')));
     try {
       const rows = await call('GET', '/api/quals/log');
-      box.replaceChildren(rows.length ? h('ol', { class: 'hist' }, rows.map((r) => h('li', {}, h('b', {}, r.action), ' · ', new Date(r.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }), ' · ', r.user_name,
+      box.replaceChildren(rows.length ? h('ol', { class: 'hist' }, rows.map((r) => h('li', {}, h('b', {}, r.action), ' · ', fmtWhen(r.at), ' · ', r.user_name,
         h('div', { class: 'small muted' }, Object.entries(r.detail || {}).map(([k, v]) => `${k}: ${v && typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · '))))) : 'No changes yet.');
     } catch (x) { box.textContent = x.message; }
   }
