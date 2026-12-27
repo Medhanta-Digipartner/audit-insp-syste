@@ -137,13 +137,13 @@ test('browser: matrix, details, record form, items; team assignment warns about 
       await pg.locator('.qdetail').scrollIntoViewIfNeeded();
       await pg.screenshot({ path: path.join(shots, `quals-person-${tag}.png`), fullPage: tag === '1440' });
       await pg.click('button:has-text("+ Record result")'); await pg.waitForSelector('.dlg select');
-      await pg.locator('.dlg select').nth(1).selectOption('certificate');
+      await pg.locator('.dlg select').nth(1).selectOption('certificate'); await pg.waitForTimeout(300);
       await pg.screenshot({ path: path.join(shots, `quals-record-${tag}.png`) });
       await pg.locator('.dlg button', { hasText: 'Cancel' }).click();
       await pg.locator('details.panel summary', { hasText: 'Required items' }).click();
       await pg.locator('details.panel', { hasText: 'Required items' }).scrollIntoViewIfNeeded();
       await pg.screenshot({ path: path.join(shots, `quals-items-${tag}.png`), fullPage: tag === '1440' });
-      if (tag === '1440') { await pg.click('button:has-text("Edit items")'); await pg.waitForSelector('.dlg table.qedit'); await pg.screenshot({ path: path.join(shots, 'quals-edit-items-1440.png') }); await pg.locator('.dlg button', { hasText: 'Cancel' }).click(); }
+      if (tag === '1440') { await pg.click('button:has-text("Edit items")'); await pg.waitForSelector('.dlg table.qedit'); await pg.waitForTimeout(300); await pg.screenshot({ path: path.join(shots, 'quals-edit-items-1440.png') }); await pg.locator('.dlg button', { hasText: 'Cancel' }).click(); }
       await ctx.close();
     }
     // the lead auditor assigns an auditor who failed a test: a warning line under the table (not a block)

@@ -44,7 +44,7 @@ export async function viewSchedule() {
     const [bg, fg] = colOf(deps, e.department);
     return h('button', { type: 'button', class: 'schip' + (e.overdue ? ' over' : '') + (e.stage === 'cancelled' ? ' cxl' : ''), style: `background:${bg};color:${fg};border-left-color:${fg}`,
       title: `${e.department} · ${fmtDay(e.planned_date)} · lead auditor ${e.lead_name} · ${e.overdue ? 'Overdue' : STAGE[e.stage][0]}`, onclick: () => details(e) },
-    h('span', { class: 'schip-i', 'aria-hidden': 'true' }, e.overdue ? '!' : STAGE[e.stage][2]), h('span', { class: 'schip-t' }, short ? e.department : `${e.department} · ${initials(e.lead_name)}`));
+    h('span', { class: 'schip-i', 'aria-hidden': 'true' }, e.overdue ? '!' : STAGE[e.stage][2]), h('span', { class: 'schip-t' }, short ? `${Number(e.planned_date.slice(8, 10))} · ${initials(e.lead_name)}` : `${e.department} · ${initials(e.lead_name)}`));
   };
 
   // ---------- details of one planned audit ----------
@@ -151,7 +151,7 @@ export async function viewSchedule() {
       }), h('td', { class: 'ycov', 'data-label': 'Coverage' }, c.planned ? pill(`${c.planned} planned`, 'info') : pill('Not planned this year', 'bad'), ' ',
         c.audited_12m ? pill('Audited ' + fmtDay(c.last_closed), 'ok') : pill('Not audited in 12 months', 'warn')));
     });
-    body = [h('div', { class: 'ywrap' }, h('table', { class: 'ygrid' }, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 14, class: 'muted' }, 'No departments yet: add them on the Team page.')))))];
+    body = [h('div', { class: 'ywrap' }, h('table', { class: 'ygrid' }, h('colgroup', {}, h('col', { class: 'ydc' }), MONTHS.map(() => h('col', {})), h('col', { class: 'ycc' })), h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 14, class: 'muted' }, 'No departments yet: add them on the Team page.')))))];
   } else {
     const F = { all: () => true, open: (e) => !['closed', 'cancelled'].includes(e.stage), overdue: (e) => e.overdue, closed: (e) => e.stage === 'closed', cancelled: (e) => e.stage === 'cancelled' };
     const fl = h('div', { class: 'chips' }, [['all', 'All'], ['open', 'Open'], ['overdue', 'Overdue'], ['closed', 'Closed'], ['cancelled', 'Cancelled']].map(([k, l]) =>

@@ -603,13 +603,14 @@ nav.subnav[hidden] { display: none; }
 .schip.over .schip-i { color: var(--bad); }
 .schip.cxl { opacity: .6; text-decoration: line-through; }
 .ywrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; box-shadow: var(--shadow); }
-table.ygrid { border-collapse: collapse; width: 100%; min-width: 980px; font-size: 13.5px; }
+table.ygrid { border-collapse: collapse; width: 100%; min-width: 1100px; font-size: 13.5px; table-layout: fixed; }
+.ygrid col.ydc { width: 150px; } .ygrid col.ycc { width: 200px; }
 .ygrid th, .ygrid td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 6px; vertical-align: top; }
 .ygrid thead th { background: #fbf5f0; color: var(--muted); font-weight: 650; text-align: left; }
 .ygrid .ydep { position: sticky; left: 0; background: #fff; z-index: 1; min-width: 150px; text-align: left; font-weight: 600; color: var(--fg); }
 .ygrid thead .ydep { background: #fbf5f0; }
 .ymon { border: 0; background: none; padding: 0; font: inherit; font-weight: 650; color: var(--brand); cursor: pointer; }
-.ycell { min-width: 62px; }
+.ycell { min-width: 0; }
 .ycell .schip { margin-bottom: 3px; }
 .ycell.ynow { background: var(--brand-softer); }
 .ycov { min-width: 210px; }
@@ -628,28 +629,31 @@ ol.hist, ul.hist { margin: 0; padding-left: 20px; display: flex; flex-direction:
 .panel.qpanel { padding: 0; overflow: hidden; }
 .qwrap { overflow-x: auto; }
 table.qmatrix { border-collapse: collapse; width: 100%; font-size: 13.5px; }
-.qmatrix th, .qmatrix td { border-bottom: 1px solid var(--line); padding: 10px 10px; text-align: left; vertical-align: middle; }
+.qmatrix th, .qmatrix td { border-bottom: 1px solid var(--line); padding: 10px 6px; text-align: left; vertical-align: middle; }
 .qmatrix thead th { background: #fbf5f0; color: var(--muted); font-weight: 650; font-size: 12.5px; vertical-align: bottom; }
 .qh-l, .qh-s { display: block; font-weight: 500; font-size: 11.5px; color: var(--muted); }
 .qh-s { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.qname { position: sticky; left: 0; background: #fff; z-index: 1; min-width: 180px; }
-thead .qname { background: #fbf5f0; }
+.qname { min-width: 140px; }
 .qwho { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; display: flex; flex-direction: column; font: inherit; }
 .qwho .qn { font-weight: 650; color: var(--brand); }
 .qwho .qn::before { content: '› '; display: inline-block; transition: transform .15s; }
 .qwho[aria-expanded="true"] .qn::before { transform: rotate(90deg); }
 .qrow.open td, .qrow.open th { background: var(--brand-softer); }
 .qc { white-space: nowrap; }
-.qsym { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-weight: 800; font-size: 12px; margin-right: 6px; vertical-align: middle; }
+.qsym { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-weight: 800; font-size: 12px; margin-right: 5px; vertical-align: middle; }
 .qc-ok .qsym { background: var(--ok-soft); color: var(--ok); }
 .qc-warn .qsym { background: var(--warn-soft); color: var(--warn); }
 .qc-bad .qsym { background: var(--bad-soft); color: var(--bad); }
 .qc-none .qsym { background: #f1ece8; color: var(--brand-grey); }
 .qc-ok .qtxt { color: var(--ok); } .qc-warn .qtxt { color: var(--warn); font-weight: 600; } .qc-bad .qtxt { color: var(--bad); font-weight: 600; } .qc-none .qtxt { color: var(--muted); }
 .qscore { margin-left: 6px; font-size: 11.5px; color: var(--muted); }
-.qexp b { font-size: 15px; }
+.qexp b { font-size: 15px; display: block; }
+.qexp-d { display: block; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.qst .pill { white-space: nowrap; }
+.qmatrix .qh { min-width: 96px; }
+.qmatrix th:first-child, .qmatrix td:first-child { padding-left: 14px; }
 .qdet td { background: #fffdfb; padding: 12px 16px 16px; }
-.qitems { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px 16px; margin: 8px 0; }
+.qitems { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 8px 0; }
 .qitem { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; white-space: normal; }
 .qlegend { display: flex; gap: 6px 16px; flex-wrap: wrap; margin: -6px 0 14px; }
 .qlegend .qsym { width: 18px; height: 18px; font-size: 11px; }
@@ -657,11 +661,11 @@ ul.qreq { list-style: none; padding: 0; margin: 6px 0 10px; display: grid; gap: 
 .qualwarn .notice { margin: 10px 0 0; }
 table.qedit input, table.qedit select { width: 100%; }
 @media (max-width: 700px) {
-  nav.sections { order: 3; margin-left: 0; width: 100%; overflow-x: auto; scrollbar-width: none; }
-  nav.sections a { padding: 6px 10px; font-size: 14px; white-space: nowrap; }
+  nav.sections { order: 3; margin-left: 0; width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; overflow: visible; }
+  nav.sections a { padding: 6px 4px; font-size: 13px; white-space: normal; text-align: center; line-height: 1.2; display: flex; align-items: center; justify-content: center; }
   nav.subnav { padding: 10px 12px 0; }
   .subnav-in { display: flex; }
-  .subnav-in a { flex: 1 1 auto; text-align: center; padding: 7px 10px; font-size: 13.5px; }
+  .subnav-in a { flex: 1 1 0; text-align: center; padding: 6px 6px; font-size: 13px; white-space: normal; line-height: 1.2; display: flex; align-items: center; justify-content: center; }
   .slegend { margin-left: 0; }
   .pnav-l { min-width: 0; flex: 1; }
   .stool .pnav { flex: 1 1 100%; }
@@ -671,8 +675,6 @@ table.qedit input, table.qedit select { width: 100%; }
   .ctoday { display: none; }
   .schip { justify-content: center; padding: 2px; border-left-width: 0; border-radius: 5px; font-size: 11px; }
   .schip-t { display: none; }
-  .ycell { min-width: 48px; }
-  table.qmatrix.stack .qname { position: static; }
   table.qmatrix.stack tr.qrow { padding: 10px 0; }
   table.qmatrix.stack td.qc { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: normal; }
   table.qmatrix.stack td.qc[data-label]::before { display: inline; text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 500; color: var(--fg); flex: 1; }

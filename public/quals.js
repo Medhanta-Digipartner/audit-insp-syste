@@ -10,6 +10,8 @@ import { modal, fmtDay, qualPill } from './schedule.js';
 const CELL = { ok: ['✓', 'ok', 'Valid'], due: ['!', 'warn', 'Due'], expired: ['✕', 'bad', 'Expired'], missing: ['—', 'none', 'Not passed'], failed: ['✕', 'bad', 'Failed'], unknown: ['?', 'none', 'TIDE off'] };
 const field = (label, input, required, hint) => h('label', { class: 'f' }, h('span', {}, label, required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null), input, hint ? h('span', { class: 'small muted' }, hint) : null);
 const LEVEL = { lead: 'Lead auditor', auditor: 'Auditor' };
+const M3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dshort = (d) => (d ? `${Number(d.slice(8, 10))} ${M3[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}` : ''); // 18 Sep 2028 (matrix cells)
 let openId = null; // the person whose details are open
 
 // ---------- warning line for the team assignment (flow.js): people picked who are not qualified ----------
@@ -36,18 +38,19 @@ export async function viewQuals() {
     if (!c.required && c.state === 'missing') return h('td', { class: 'qc qc-na', 'data-label': it.title }, h('span', { class: 'small muted' }, 'lead only'));
     const [sym, tone, word] = CELL[c.state] || CELL.missing; const b = c.best;
     return h('td', { class: 'qc qc-' + tone, 'data-label': it.title, title: `${it.title}: ${word}${b ? ` · ${b.source} · ${fmtDay(b.date)}${b.valid_until ? ' · valid until ' + fmtDay(b.valid_until) : ''}` : ''}` },
-      h('span', { class: 'qsym', 'aria-hidden': 'true' }, sym), h('span', { class: 'qtxt' }, b && b.passed ? (c.state === 'expired' ? 'Expired ' : 'to ') + fmtDay(b.valid_until) : word),
+      h('span', { class: 'qsym', 'aria-hidden': 'true' }, sym), h('span', { class: 'qtxt' }, b && b.passed ? (c.state === 'expired' ? 'Expired ' : '') + dshort(b.valid_until) : word),
       b?.score != null ? h('span', { class: 'qscore' }, `${b.score}%`) : null);
   };
-  const head = h('tr', {}, h('th', { scope: 'col', class: 'qname' }, 'Auditor'), I.map((it) => h('th', { scope: 'col', class: 'qh' }, it.title, it.level === 'lead' ? h('span', { class: 'qh-l' }, 'lead auditors') : null,
-    it.sop_number ? h('span', { class: 'qh-s' }, it.sop_number) : null)), h('th', { scope: 'col' }, 'Audits done'), h('th', { scope: 'col' }, 'Status'));
+  const head = h('tr', {}, h('th', { scope: 'col', class: 'qname' }, 'Auditor'), h('th', { scope: 'col' }, 'Status'), I.map((it) => h('th', { scope: 'col', class: 'qh' }, it.title, it.level === 'lead' ? h('span', { class: 'qh-l' }, 'lead auditors') : null,
+    it.sop_number ? h('span', { class: 'qh-s' }, it.sop_number) : null)), h('th', { scope: 'col' }, 'Audits done'));
   const rows = P.flatMap((p) => {
     const tr = h('tr', { class: 'qrow' + (openId === p.id ? ' open' : '') },
       h('th', { scope: 'row', class: 'qname' }, h('button', { type: 'button', class: 'qwho', 'aria-expanded': String(openId === p.id), onclick: () => { openId = openId === p.id ? null : p.id; reload(); } },
         h('span', { class: 'qn' }, p.name), h('span', { class: 'small muted' }, LEVEL[p.level]))),
+      h('td', { class: 'qst', 'data-label': 'Status' }, qualPill(p), p.status === 'qualified' && p.valid_until ? h('div', { class: 'small muted' }, 'until ' + dshort(p.valid_until)) : null),
       I.map((it) => cell(p, it)),
-      h('td', { class: 'qexp', 'data-label': 'Audits done' }, h('b', {}, String(p.experience.total)), h('span', { class: 'small muted' }, ` (lead ${p.experience.lead} · team ${p.experience.team}${p.experience.before ? ' · before CLEAR ' + p.experience.before : ''})`)),
-      h('td', { class: 'qst', 'data-label': 'Status' }, qualPill(p), p.status === 'qualified' && p.valid_until ? h('div', { class: 'small muted' }, 'until ' + fmtDay(p.valid_until)) : null));
+      h('td', { class: 'qexp', 'data-label': 'Audits done' }, h('b', {}, String(p.experience.total)), h('span', { class: 'qexp-d' }, `lead ${p.experience.lead} · team ${p.experience.team}${p.experience.before ? ` · +${p.experience.before} before` : ''}`)),
+    );
     return openId === p.id ? [tr, h('tr', { class: 'qdet' }, h('td', { colspan: I.length + 3 }, detail(p)))] : [tr];
   });
 

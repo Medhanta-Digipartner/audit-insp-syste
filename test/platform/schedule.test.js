@@ -120,9 +120,9 @@ test('browser: month calendar, details, year grid, list (1440 px and 390 px)', {
       assert.ok(await pg.locator('.cal .schip').count() >= 3);
       if (tag === '390') assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), '390: no sideways scroll');
       await pg.screenshot({ path: path.join(shots, `schedule-month-${tag}.png`), fullPage: true });
-      await pg.locator('.sec .li button', { hasText: /Open|Details/ }).first().click(); await pg.waitForSelector('.dlg ol.hist li');
+      await pg.locator('.sec .li button', { hasText: /Open|Details/ }).first().click(); await pg.waitForSelector('.dlg ol.hist li'); await pg.waitForTimeout(300);
       await pg.screenshot({ path: path.join(shots, `schedule-details-${tag}.png`) });
-      await pg.locator('.dlg button', { hasText: 'Reschedule' }).click(); await pg.waitForSelector('.dlg textarea');
+      await pg.locator('.dlg button', { hasText: 'Reschedule' }).click(); await pg.waitForSelector('.dlg textarea'); await pg.waitForTimeout(300);
       await pg.screenshot({ path: path.join(shots, `schedule-reschedule-${tag}.png`) });
       await pg.locator('.dlg button', { hasText: 'Cancel' }).first().click();
       await pg.click('.seg button:has-text("Year")'); await pg.waitForSelector('table.ygrid');
@@ -134,7 +134,7 @@ test('browser: month calendar, details, year grid, list (1440 px and 390 px)', {
       if (tag === '1440') { // plan a new one through the form
         await pg.click('button:has-text("+ Plan an audit")'); await pg.waitForSelector('.dlg select');
         await pg.locator('.dlg select').first().selectOption('Engineering'); await pg.locator('.dlg input[type=date]').fill(ymd(Y, m, 27));
-        await pg.locator('.dlg select').nth(1).selectOption(U.lead);
+        await pg.locator('.dlg select').nth(1).selectOption(U.lead); await pg.waitForTimeout(300);
         await pg.screenshot({ path: path.join(shots, `schedule-plan-${tag}.png`) });
         await pg.click('.dlg button:has-text("Plan audit")'); await pg.waitForSelector('.dlg', { state: 'detached' });
         assert.ok(await pg.locator('.cday', { hasText: '27' }).locator('.schip').count() >= 1);
