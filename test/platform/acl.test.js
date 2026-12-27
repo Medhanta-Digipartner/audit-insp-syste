@@ -96,7 +96,7 @@ test('ACL matrix: role x audit route (need to know)', async () => {
     assert.equal((await C.vw('POST', `/api/audits/${aid}${sub}`, body)).status, 403, 'viewer POST ' + sub);
   assert.equal((await C.vw('DELETE', '/api/audits/' + aid, { reason: 'x' })).status, 403);
   assert.deepEqual((await C.vw('GET', '/api/audits')).j.map((x) => x.id), [aid], 'closed audits only');
-  const mv = (await C.vw('GET', '/api/me')).j; assert.equal(mv.role, 'viewer'); assert.deepEqual(mv.pages, ['home', 'account']);
+  const mv = (await C.vw('GET', '/api/me')).j; assert.equal(mv.role, 'viewer'); assert.deepEqual(mv.pages, ['home', 'account', 'schedule', 'quals']); // D58 / D60: the schedule and auditor qualification are read-only for the viewer
   for (const p2 of ['/api/templates', '/api/team']) assert.equal((await C.vw('GET', p2)).status, 403, 'viewer ' + p2);
   assert.equal((await H('POST', `/api/audits/${aid}/reopen`, { reason: 'ACL test' })).status, 200, 'the HoD keeps re-open of a closed audit');
   assert.equal((await C.vw('GET', '/api/audits/' + aid)).status, 404, 'open again: nothing for the viewer');
