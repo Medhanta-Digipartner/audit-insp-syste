@@ -5,6 +5,8 @@
 import { h, add, call, ME, qa } from './app.js';
 import { pageHead, taskCards, pill, tell, listRow, section } from './ui.js';
 import { fmtDay, fmtWhen, fmtAny } from './clock.js';
+import { replay } from './kit.js';
+import { visibleAt } from './timeline.js'; // D64: the year grid replays the programme month by month
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -32,7 +34,7 @@ export function modal(title, ...kids) {
 const field = (label, input, required) => h('label', { class: 'f' }, h('span', {}, label, required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null), input);
 
 // department colours: soft tints with dark text of the same hue (every pair >= 4.5:1), stable by the department's place in the list
-const DCOL = [['#fde7d9', '#7a2e0e'], ['#fdf0d5', '#6e4400'], ['#e3efe0', '#2c5a27'], ['#e1ecf5', '#234a68'], ['#eee5f3', '#57306d'], ['#f9e0e4', '#85212f'], ['#dff0ed', '#1d5a53'], ['#efe9e1', '#56432f']];
+const DCOL = [['#f6ecd2', '#6b4f0f'], ['#fdf0d5', '#6e4400'], ['#e3efe0', '#2c5a27'], ['#e1ecf5', '#234a68'], ['#eee5f3', '#57306d'], ['#f9e0e4', '#85212f'], ['#dff0ed', '#1d5a53'], ['#efe9e1', '#56432f']];
 const colOf = (deps, d) => { const i = Math.max(0, deps.indexOf(d)); return DCOL[i % DCOL.length]; };
 
 export async function viewSchedule() {
@@ -155,13 +157,20 @@ export async function viewSchedule() {
     const head = h('tr', {}, h('th', { scope: 'col', class: 'ydep' }, 'Department'), MONTHS.map((mn, i) => h('th', { scope: 'col' }, h('button', { type: 'button', class: 'ymon', title: `Open ${mn}`, onclick: () => { st.mode = 'month'; st.month = i; reload(); } }, mn.slice(0, 3)))), h('th', { scope: 'col' }, 'Coverage'));
     const rows = deps.map((d) => {
       const c = S.coverage.find((x) => x.department === d);
-      return h('tr', {}, h('th', { scope: 'row', class: 'ydep' }, d), MONTHS.map((mn, i) => {
+      return h('tr', {}, h('th', { scope: 'row', class: 'ydep' }, h('span', { 'data-peek': 'dept:' + d, tabindex: '0' }, d)), MONTHS.map((mn, i) => {
         const es = all.filter((e) => e.department === d && Number(e.planned_date.slice(5, 7)) - 1 === i);
         return h('td', { class: 'ycell' + (Number(S.today.slice(5, 7)) - 1 === i && Number(S.today.slice(0, 4)) === st.year ? ' ynow' : ''), 'data-label': mn }, es.length ? h('div', { class: 'ychips' }, es.map((e) => ychip(e))) : null);
       }), h('td', { class: 'ycov', 'data-label': 'Coverage' }, c.planned ? pill(`${c.planned} planned`, 'info') : pill('Not planned this year', 'bad'), ' ',
         c.audited_12m ? pill('Audited ' + fmtDay(c.last_closed), 'ok') : pill('Not audited in 12 months', 'warn')));
     });
-    body = [h('div', { class: 'ywrap' }, h('table', { class: 'ygrid' }, h('colgroup', {}, h('col', { class: 'ydc' }), MONTHS.map(() => h('col', {})), h('col', { class: 'ycc' })), h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 14, class: 'muted' }, 'No departments yet: add them on the Team page.')))))];
+    // D64 replay: the year's plan fills in month by month (real entries, by planned date), then rests on the full grid
+    const grid = h('div', { class: 'ywrap' });
+    const rp = replay({ label: 'Replay of the ' + st.year + ' programme', frames: MONTHS,
+      draw: (k) => { grid.classList.toggle('rp-on', k < 12); for (const c of grid.querySelectorAll('td.ycell')) { const m = MONTHS.indexOf(c.dataset.label); c.classList.toggle('rp-hide', !visibleAt(m, k)); c.classList.toggle('rp-now', m === k - 1 && k < 12); } },
+      caption: (k) => { if (k >= 12) return `${st.year}: ${live.length} planned · ${live.filter((e) => e.stage === 'closed').length} closed · ${notPlanned.length} department${notPlanned.length === 1 ? '' : 's'} not planned`;
+        if (k === 0) return `${st.year}: before January`; const es = all.filter((e) => Number(e.planned_date.slice(0, 4)) === st.year && Number(e.planned_date.slice(5, 7)) === k && e.stage !== 'cancelled');
+        return `${MONTHS[k - 1]}: ${es.length ? es.map((e) => `${e.department} ${Number(e.planned_date.slice(8, 10))} ${MONTHS[k - 1].slice(0, 3)} (${e.overdue ? 'overdue' : STAGE[e.stage][0].toLowerCase()})`).join(' · ') : 'nothing planned'}`; } });
+    body = [rp, add(grid, h('table', { class: 'ygrid' }, h('colgroup', {}, h('col', { class: 'ydc' }), MONTHS.map(() => h('col', {})), h('col', { class: 'ycc' })), h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 14, class: 'muted' }, 'No departments yet: add them on the Team page.')))))];
   } else {
     const F = { all: () => true, open: (e) => !['closed', 'cancelled'].includes(e.stage), overdue: (e) => e.overdue, closed: (e) => e.stage === 'closed', cancelled: (e) => e.stage === 'cancelled' };
     const fl = h('div', { class: 'chips' }, [['all', 'All'], ['open', 'Open'], ['overdue', 'Overdue'], ['closed', 'Closed'], ['cancelled', 'Cancelled']].map(([k, l]) =>
@@ -171,8 +180,8 @@ export async function viewSchedule() {
   }
   function row(e) {
     const [bg, fg] = colOf(deps, e.department);
-    return listRow({ title: e.department, tone: e.overdue ? 'todo' : '', badges: [stagePill(e), qualPill(e.lead_qual && e.lead_qual.status !== 'qualified' ? e.lead_qual : null)],
-      lines: [h('div', { class: 'small muted' }, h('span', { class: 'dot', style: `background:${fg}`, 'aria-hidden': 'true' }), ` ${fmtDay(e.planned_date)} · lead auditor ${e.lead_name}`, e.note ? ' · ' + e.note : '', e.closed_on ? ' · closed ' + fmtDay(e.closed_on) : '')],
+    return listRow({ title: h('span', { 'data-peek': 'dept:' + e.department, tabindex: '0' }, e.department), tone: e.overdue ? 'todo' : '', badges: [stagePill(e), qualPill(e.lead_qual && e.lead_qual.status !== 'qualified' ? e.lead_qual : null)],
+      lines: [h('div', { class: 'small muted' }, h('span', { class: 'dot', style: `background:${fg}`, 'aria-hidden': 'true' }), ` ${fmtDay(e.planned_date)} · lead auditor `, h('span', { 'data-peek': 'auditor:' + e.lead_id, class: 'pk-name' }, e.lead_name), e.note ? ' · ' + e.note : '', e.closed_on ? ' · closed ' + fmtDay(e.closed_on) : '')],
       actions: [h('button', { type: 'button', class: 'btn sm' + (S.can_manage && e.stage === 'planned' ? ' pri' : ''), style: `--dc:${bg}`, onclick: () => details(e) }, S.can_manage && e.stage === 'planned' ? 'Open' : 'Details')] });
   }
   const olderOver = S.older_open.filter((e) => e.overdue); // D62: only earlier-year entries really overdue (date before today)

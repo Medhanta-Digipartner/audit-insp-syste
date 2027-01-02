@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="32" height="32" role="img" aria-label="Medhanta CLEAR"><defs>
+<linearGradient id="rgold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8a6414"/><stop offset=".5" stop-color="#c9a227"/><stop offset="1" stop-color="#e6bd45"/></linearGradient>
+<linearGradient id="ogold" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#c9a227"/><stop offset="1" stop-color="#ffcf5a"/></linearGradient>
+<linearGradient id="ggold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e0b43c"/><stop offset=".55" stop-color="#ffcf5a"/><stop offset="1" stop-color="#ffe29a"/></linearGradient>
+<linearGradient id="wgold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+</defs>
+    <rect x="14" y="14" width="72" height="96" rx="10" fill="url(#rgold)"/><rect x="34" y="6" width="32" height="16" rx="5" fill="url(#ogold)"/>
+    <rect x="22" y="26" width="56" height="76" rx="6" fill="#fffaf0"/>
+    <g stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M29 41l4 4 7 -8" stroke="#a87b16" stroke-width="4"/><path d="M29 61l4 4 7 -8" stroke="#a87b16" stroke-width="4"/><path d="M29 81l4 4 7 -8" stroke="#c9a227" stroke-width="4"/>
+    <line x1="47" y1="42" x2="70" y2="42" stroke="#eadfc6" stroke-width="4"/><line x1="47" y1="62" x2="70" y2="62" stroke="#eadfc6" stroke-width="4"/><line x1="47" y1="82" x2="64" y2="82" stroke="#eadfc6" stroke-width="4"/></g>
+    <circle cx="90" cy="88" r="24" fill="url(#ogold)" stroke="#15100a" stroke-width="4"/><path d="M79 88l7 7 14 -15" stroke="#15100a" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(86 2) scale(1)"><rect x="12" y="0" width="8" height="8" rx="1.6" fill="#a87b16"/><rect x="0" y="8" width="6" height="6" rx="1.3" fill="#c9a227"/><rect x="11" y="12" width="6" height="6" rx="1.3" fill="#c9a227"/><rect x="22" y="9" width="5" height="5" rx="1.2" fill="#ffcf5a"/></g></svg>

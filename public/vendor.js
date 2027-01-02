@@ -5,6 +5,9 @@
 import { h, call, ME } from './app.js';
 import { pageHead, taskCards, section, listRow, pill, backLink, askConfirm, tell, askText } from './ui.js';
 import { classPill, fmtDay, fmtWhen, today, field, sel, opts, kv, msgLine, err, ok, miniSteps, trailBox, personPicker } from './external.js';
+import { flowSteps } from './kit.js'; // Black & Gold (D64): the step diagram of a vendor audit
+const VSTEP_TIPS = ['Planned at the interval of the supplier\u2019s risk class (high 1, medium 2, low 3 years).', 'The audit was done on site, remotely or by questionnaire.',
+  'Our observations were issued to the supplier with a response date.', 'Every supplier response reviewed and every CAPA closed with its evidence.'];
 
 // the page: nulls and lists are flattened by h() (replaceChildren would print them as text)
 const $app = () => ({ replaceChildren: (...k) => document.getElementById('app').replaceChildren(h('div', { class: 'modb' }, ...k)) });
@@ -40,6 +43,12 @@ export async function viewVendor() {
     pageHead('Vendor audits', 'Our suppliers, their risk class and audit plan; the audits we do at suppliers, their responses and CAPAs.',
       R.vendor_manage ? h('button', { class: 'btn pri', type: 'button', onclick: () => { formBox.replaceChildren(supplierForm(d, null, async (b) => { const r = await call('POST', '/api/vendor/suppliers', b); location.hash = '#/supplier/' + r.id; }, () => formBox.replaceChildren())); } }, '+ Add supplier') : null,
       R.vendor_manage && d.suppliers.length ? h('button', { class: 'btn', type: 'button', onclick: () => formBox.replaceChildren(planForm(d, null, () => formBox.replaceChildren())) }, '+ Plan vendor audit') : null),
+    flowSteps('How a vendor audit runs', [
+      { label: 'Risk-classed', n: d.suppliers.filter((x) => x.active).length, tip: 'Three questions (criticality, quality history, regulatory status) give the risk class and the audit interval.' },
+      { label: 'Planned', n: d.audits.filter((a) => a.status === 'planned').length, tip: VSTEP_TIPS[0] },
+      { label: 'Observations issued', n: d.audits.filter((a) => a.status === 'issued').length, tip: VSTEP_TIPS[2] },
+      { label: 'Supplier responses', n: waiting, tip: 'Waiting for the supplier, or its response waits for our review.' },
+      { label: 'Closed', n: d.audits.filter((a) => a.status === 'closed').length, tip: VSTEP_TIPS[3], tone: 'ok' }], { note: 'suppliers and audits now' }),
     taskCards([{ n: due, label: 'Suppliers due for audit', hint: 'overdue or never audited', tone: 'todo' }, { n: d.audits.filter((a) => a.status === 'planned').length, label: 'Audits planned', tone: 'info' },
       { n: waiting, label: 'Supplier responses open', hint: 'waiting or to review', tone: 'info' }, { n: overdue, label: 'Overdue', hint: 'response or CAPA date passed', tone: 'todo' }]),
     d.off ? h('p', { class: 'notice' }, d.off) : null,
@@ -164,7 +173,7 @@ export async function viewVendorAudit(id) {
   $app().replaceChildren(
     backLink('#/supplier/' + a.supplier_id, a.supplier),
     pageHead(a.title, [a.supplier, MODES[a.mode], s ? `${s.risk_class} risk` : ''].filter(Boolean).join(' · ')),
-    miniSteps(['Planned', 'Audit done', 'Observations issued', 'Responses and CAPAs closed'], at, a.status === 'closed'),
+    miniSteps(['Planned', 'Audit done', 'Observations issued', 'Responses and CAPAs closed'], at, a.status === 'closed', VSTEP_TIPS),
     h('div', { class: 'panel' }, h('div', { class: 'row modb-head' }, h('h2', {}, 'Plan'), pill(...STATUS[a.status]), a.outcome ? pill('Outcome: ' + a.outcome, a.outcome === 'not acceptable' ? 'bad' : 'ok') : null),
       h('div', { class: 'fieldgrid' }, field('Planned date', f.planned_date), field('Audit done on', f.done_date), field('Supplier response due', f.response_due), field('Scope', f.scope, { wide: true }),
         h('div', { class: 'f wide' }, h('span', {}, 'Auditors'), personPicker({ list: auditors, linked: a.people_linked, label: 'Find an auditor…', disabled: !edit }))),

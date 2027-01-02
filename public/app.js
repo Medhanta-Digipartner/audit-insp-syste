@@ -11,9 +11,17 @@ import { viewQuals } from './quals.js'; // auditor qualification (owner 27 Dec 2
 import { viewExternal, viewExtReport } from './external.js'; // part B (owner 27 Dec 2026, D59 / D61): External audit, Vendor audit, Gap assessment
 import { viewVendor, viewSupplier, viewVendorAudit } from './vendor.js';
 import { viewGaps } from './gaps.js';
+// Black & Gold redesign (D64): home per role, glossary + hover help, hover previews, the visual kit
+import { programme, homeTop, internalFlow, connections } from './home.js';
+import { viewGlossary, decorate, resetTips, installTips } from './glossary.js';
+import { installPeek } from './peek.js';
 
 const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
+// D64: terms get their hover help, records their hover preview, whatever page draws them (once per element)
+let decoT = null;
+if (typeof MutationObserver === 'function') new MutationObserver(() => { clearTimeout(decoT); decoT = setTimeout(() => decorate($app), 60); }).observe($app, { childList: true, subtree: true });
+installTips(); installPeek();
 // field mode (owner 16 Dec 2026): the page was opened at /field (public/field.html): the phone screens of field.js
 export const FIELD = /^\/field\/?$/.test(location.pathname);
 export let DATA = null, ME = null, BYID = null; let licNoted = false; // licNoted: WHO/PIC/S licence note shown once per list
@@ -112,10 +120,12 @@ async function route() {
   if (!FIELD && ME?.role === 'viewer' && ['audit', 'trail'].includes(view) && id) { $app.replaceChildren(); location.hash = '#/closing/' + id; return; }
   const away = !FIELD && ME && ((view !== 'login' && sectionOf(view) && !sectionOn(sectionOf(view))) || (PAGE[view] && !pageOn(PAGE[view])) || (view === 'template' && id === 'new' && ME.role !== 'qa') || (['print', 'closing', 'assistant', 'run'].includes(view) && !full && !(ME.role === 'member' && ['assistant', 'run'].includes(view))));
   if (away) { $app.replaceChildren(); location.hash = ['closing', 'assistant', 'run', 'print'].includes(view) && id && ME.role !== 'lead' ? '#/audit/' + id : '#/'; return; }
-  drawNav(view); licNoted = false;
+  drawNav(view); licNoted = false; resetTips();
   window.scrollTo(0, 0);
+  document.body.dataset.view = view || 'home';
   try {
     if (view === 'login') return await viewLogin();
+    if (view === 'glossary' && !FIELD) return viewGlossary();
     await loadData(); if (gone()) return;
     if (FIELD) return await fieldRoute(view, id); // its own few pages; the server checks every step as always
     if (view === 'template') return await viewTemplate(id);
@@ -155,7 +165,7 @@ async function route() {
 // Owner 27 Dec 2026 (D58): CLEAR has four main sections in the top bar; today's screens are Internal audit, which gets
 // sub-tabs Audits · Schedule · Auditor qualification. External audit, Vendor audit and Gap assessment are their own routes.
 export const SECTIONS = [['', 'Internal audit'], ['external', 'External audit'], ['vendor', 'Vendor audit'], ['gaps', 'Gap assessment']];
-const OUTSIDE = new Set(['definitions', 'ask', 'fix', 'team', 'account', 'item', 'login']); // pages of no section
+const OUTSIDE = new Set(['definitions', 'ask', 'fix', 'team', 'account', 'item', 'login', 'glossary']); // pages of no section
 // detail pages of the part-B sections (D59, D61) light up their section
 const SECTION_OF = { external: 'external', extreport: 'external', vendor: 'vendor', supplier: 'vendor', vaudit: 'vendor', gaps: 'gaps' };
 const sectionOf = (view) => (OUTSIDE.has(view) ? null : SECTION_OF[view] ?? '');
@@ -186,6 +196,7 @@ function drawNav(view) {
   }
   const items = [['#/definitions', 'Definitions', 'definitions'], ['#/ask', 'Ask', 'ask'], ['#/fix', 'Fix advice', 'fix'], ['#/team', 'Team', 'team']]
     .filter(([, , v]) => pageOn(v)).map(([hr, l, v]) => a(hr, l, v));
+  items.push(a('#/glossary', 'Glossary', 'glossary')); // D64: every person, every role
   const me = h('a', { href: '#/account', class: 'me' + (view === 'account' ? ' on' : ''), title: ME.name || ME.login }, h('span', { class: 'me-n' }, ME.name || ME.login)); // phone: initials only (D62)
   me.dataset.i = (ME.name || ME.login || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
   $nav.replaceChildren(...items, me, // home = the Internal audit section (D58)
@@ -212,7 +223,7 @@ function takeNext() { let x = nextHash; nextHash = null; try { x = x || sessionS
 const endedLine = () => ended && h('p', { role: 'alert' }, 'Your session has ended. Sign in again.');
 // Sign-on through Medhanta core (/login starts the OIDC flow; the server sends the person back here).
 function viewLogin() {
-  $app.replaceChildren(h('div', { class: 'panel login' }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'),
+  $app.replaceChildren(h('div', { class: 'panel login' }, h('img', { src: '/brand/clear-logo-gold.svg', alt: 'Medhanta CLEAR' }), h('h1', {}, 'Medhanta CLEAR'),
     h('p', { class: 'muted small' }, 'Compliance Library for Evaluation and Audit Readiness'),
     endedLine(), h('p', {}, 'Sign in with your Medhanta login.'), h('a', { class: 'btn pri' + (FIELD ? ' fbtn' : ''), href: FIELD ? '/login?to=field' : '/login' }, 'Sign in')));
 }
@@ -220,7 +231,7 @@ function viewLogin() {
 // ---------- home: templates + audits ----------
 async function viewHome() {
   if (!qa()) return viewMyWork();
-  const [tpls, audits] = await Promise.all([call('GET', '/api/templates'), call('GET', '/api/audits')]);
+  const [tpls, audits, P] = await Promise.all([call('GET', '/api/templates'), call('GET', '/api/audits'), programme()]);
   const tRows = tpls.map((t) => {
     const pts = modeOf(t.config) === 'points'; const c = { ...t.config, removed: {}, company_items: [] }; // the HoD gets no point edits, only counts
     const n = pts ? selectPoints(DATA, c) : selectItems(DATA.items, c).filter((x) => !x.bg);
@@ -254,16 +265,23 @@ async function viewHome() {
   const aSec = section('Audits', audits.length, aRows, 'No audits yet. The lead auditor sets the points of his template, finalises it (that creates the audit), assigns the team and starts it.', audits.length > 5 ? listFilter('Filter audits') : null);
   const go = (el) => () => el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const open = audits.filter((a) => a.status === 'open');
-  $app.replaceChildren(
+  // D64: the hero (tasks first) and the programme at a glance, then the page as before
+  const noLead = tpls.filter((t) => !t.lead_id).length; const running = open.filter((a) => !a.planned && !ready(a));
+  const top = homeTop(P, { todo: noLead + (P.overdue?.length || 0) + (P.responses?.length || 0),
+    todoText: [noLead ? [`${noLead} template${noLead === 1 ? '' : 's'}`, 'without a lead auditor: pick one'] : null, open.filter(ready).length ? [`${open.filter(ready).length} audit${open.filter(ready).length === 1 ? '' : 's'}`, 'ready for the final approver'] : null].filter(Boolean),
+    actions: [h('a', { class: 'btn gold big', href: '#/template/new' }, '+ New template'), h('a', { class: 'btn onDark big', href: '#/schedule' }, 'Open the schedule')],
+    cards: running.slice(0, 1).map((a) => ({ kind: 'Internal audit · being audited', code: a.name, text: `${a.done}/${a.total} answered · ${a.fs.reverified} re-verified`, tag: a.auditor ? 'Lead ' + a.auditor : 'In progress', tone: 'gold', href: '#/audit/' + a.id, peek: 'audit:' + a.id })) });
+  add($app.replaceChildren() || $app, ...top,
     pageHead('Templates & audits', 'You make the template shell and pick its lead auditor. The lead auditor sets the points, finalises (that creates the audit), assigns the team and starts it.',
       h('a', { class: 'btn pri', href: '#/template/new' }, '+ New template')),
+    internalFlow(P, audits),
     taskCards([
       { n: tpls.filter((t) => !t.lead_id).length, label: 'Templates without a lead auditor', hint: 'Your step: open it and pick the lead auditor', tone: 'todo', onclick: go(tSec) },
       { n: tpls.filter((t) => t.lead_id && t.status !== 'final').length, label: 'Templates with the lead auditor', hint: 'He is setting the points', tone: 'info', onclick: go(tSec) },
       { n: open.filter((a) => a.planned).length, label: 'Audits not started', hint: 'The lead auditor assigns the team and starts', tone: 'info', onclick: go(aSec) },
       { n: open.filter((a) => !a.planned && !ready(a)).length, label: 'Audits in progress', hint: 'The audit team answers and verifies', tone: 'info', onclick: go(aSec) },
       { n: open.filter(ready).length, label: 'Ready for closing', hint: 'The final approver closes them', tone: 'ok', onclick: go(aSec) }]),
-    tSec, aSec, findBox(),
+    tSec, aSec, findBox(), connections(),
     h('p', { class: 'small muted' }, `Library: ${DATA.counts.items} regulation items (Schedule M, EU GMP, US 21 CFR), version ${DATA.version}.`));
 }
 // status of an audit as one coloured badge (the words the pages always used: not started, ready for closing, closed …)
@@ -285,7 +303,7 @@ function listFilter(label) {
 // the ones ready for closing first. The server already lists only the person's own audits (mineAudit).
 // UI revamp (13 Dec): task cards with the counts on top, one primary action per row.
 async function viewMyWork() {
-  const audits = (await call('GET', '/api/audits')).filter((a) => a.flow);
+  const [all, P] = await Promise.all([call('GET', '/api/audits'), programme()]); const audits = all.filter((a) => a.flow);
   const role = ME.role; let rows = audits;
   // owner 9 Dec: templates handed to this lead auditor (set the points, finalise)
   const tpls = role === 'lead' ? await call('GET', '/api/templates') : [];
@@ -340,7 +358,22 @@ async function viewMyWork() {
       { n: rows.filter((a) => !a.ready).length, label: 'Still being audited', hint: 'Not every point is re-verified yet', tone: 'info', onclick: go(aSec) }]
     : [{ n: sum('answer'), label: 'Points to answer', hint: 'You are the auditor', onclick: go(aSec) }, { n: sum('verify'), label: 'Points to verify', hint: 'Check the answer, accept or reject', onclick: go(aSec) },
       { n: sum('reverify'), label: 'Points to re-verify', hint: 'The last check before closing', onclick: go(aSec) }];
-  $app.replaceChildren(pageHead(title, hint), taskCards(cards), tSec, aSec);
+  // D64: the hero (tasks first) and the programme at a glance, then the page as before
+  const toSet = tpls.filter((t) => t.status !== 'final').length; const toStart = rows.filter((a) => a.planned).length; const readyN = rows.filter((a) => a.ready).length;
+  const pts = sum('answer') + sum('verify') + sum('reverify'); const firstWork = rows.find((a) => todo(a) > 0); const firstReady = rows.find((a) => a.ready);
+  const mine = P.sch ? P.sch.entries.filter((e) => e.lead_id === ME.id && !['closed', 'cancelled'].includes(e.stage)) : [];
+  const scroll = (el, label) => h('button', { type: 'button', class: 'btn gold big', onclick: () => el.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, label);
+  const sched = h('a', { class: 'btn onDark big', href: '#/schedule' }, 'Open the schedule');
+  const R = role === 'lead' ? { todo: toSet + toStart, accent: toSet + toStart ? `${toSet + toStart} step${toSet + toStart === 1 ? '' : 's'} wait${toSet + toStart === 1 ? 's' : ''} for you.` : 'Your audits are running.', todoText: [toSet ? [`${toSet} template${toSet === 1 ? '' : 's'}`, 'to set the points and finalise'] : null, toStart ? [`${toStart} audit${toStart === 1 ? '' : 's'}`, 'to assign and start'] : null, mine.length ? [`${mine.length} planned audit${mine.length === 1 ? '' : 's'}`, 'on the schedule with you as lead'] : null].filter(Boolean),
+    actions: [scroll(tSec || aSec, 'Go to my audits'), sched], cards: rows.filter((a) => a.planned).slice(0, 1).map((a) => ({ kind: 'Internal audit · to start', code: a.name, text: `${a.areas_assigned} of ${a.areas_total} areas assigned`, tag: 'Assign the team', tone: 'gold', href: '#/audit/' + a.id, peek: 'audit:' + a.id })) }
+    : role === 'approver' ? { todo: readyN, accent: readyN ? `${readyN} audit${readyN === 1 ? '' : 's'} ready for your decision.` : 'Nothing to close right now.', todoText: [readyN ? [`${readyN} audit${readyN === 1 ? '' : 's'}`, 'ready for your decision'] : null, rows.length - readyN ? [`${rows.length - readyN}`, 'still being audited'] : null].filter(Boolean),
+      actions: [firstReady ? h('a', { class: 'btn gold big', href: '#/closing/' + firstReady.id }, 'Review the first ready audit') : scroll(aSec, 'See the open audits'), sched],
+      cards: firstReady ? [{ kind: 'Internal audit · ready for closing', code: firstReady.name, text: `${firstReady.fs.reverified} of ${firstReady.total} points decided`, tag: 'Your decision', tone: 'ok', href: '#/closing/' + firstReady.id, peek: 'audit:' + firstReady.id }] : [] }
+    : role === 'viewer' ? { todo: 0, accent: `${rows.length} closed audit${rows.length === 1 ? '' : 's'} to read.`, actions: [scroll(aSec, 'See the closed audits'), sched], cards: rows.slice(0, 1).map((a) => ({ kind: 'Internal audit · closed', code: a.name, text: `${a.total} points · not met: ${a.no + a.partial + a.cond}`, tag: 'Closed', tone: 'ok', href: '#/closing/' + a.id, peek: 'audit:' + a.id })) }
+    : { todo: pts, accent: pts ? `${pts} point${pts === 1 ? '' : 's'} wait${pts === 1 ? 's' : ''} for you.` : 'Nothing waits for you right now.', todoText: [[`${sum('answer')} to answer`, `· ${sum('verify')} to verify · ${sum('reverify')} to re-verify`]],
+      actions: [firstWork ? h('a', { class: 'btn gold big', href: '#/audit/' + firstWork.id }, 'Start with my next point') : scroll(aSec, 'See my audits'), sched],
+      cards: rows.filter((a) => todo(a) > 0).slice(0, 2).map((a) => ({ kind: 'Internal audit · your points', code: a.name, text: [[a.mine.answer, 'to answer'], [a.mine.verify, 'to verify'], [a.mine.reverify, 'to re-verify']].filter(([n]) => n).map(([n, x]) => `${n} ${x}`).join(' · '), tag: a.auditor ? 'Lead ' + a.auditor : 'Open', tone: 'gold', href: '#/audit/' + a.id, peek: 'audit:' + a.id })) };
+  add($app.replaceChildren() || $app, ...homeTop(P, R), pageHead(title, hint), role === 'member' ? null : internalFlow(P, rows), taskCards(cards), tSec, aSec, role === 'viewer' || role === 'approver' ? connections() : null);
 }
 // Find a clause without knowing its link (lead 2c, 20 Nov): reference number or words; links to #/item/<id>.
 function findBox() {
@@ -953,7 +986,7 @@ async function viewPrint(id) {
   const remName = (k) => BYID.get(k)?.ref || (DATA.points?.find((p) => 'P:' + p.id === k)?.question)
     || (k.startsWith('O:') ? 'Other requirement: ' + (BYID.get(k.slice(2).split('#')[0])?.ref || '') : k);
   $app.replaceChildren(h('div', { class: 'rep' },
-    h('div', { class: 'phead' }, h('div', { class: 'phead-t' }, h('div', { class: 'small muted' }, 'Audit report'), h('h1', {}, a.name)),
+    h('div', { class: 'phead rep-head' }, h('div', { class: 'phead-t' }, h('img', { src: '/brand/clear-logo-gold-light.svg', alt: 'Medhanta CLEAR', class: 'rep-logo' }), h('div', { class: 'small muted' }, 'Audit report'), h('h1', {}, a.name)),
       h('div', { class: 'phead-a noprint' }, h('a', { class: 'btn pri', href: `/api/audits/${id}/export.pdf` }, 'Download PDF'), h('button', { class: 'btn', onclick: () => window.print() }, 'Print'), h('a', { class: 'btn', href: '#/audit/' + id }, 'Back to audit'))),
     h('p', {}, [siteLine(a.site), a.auditor && (a.flow ? 'Lead auditor: ' : 'Auditor: ') + a.auditor, a.audit_date && 'Date: ' + a.audit_date, 'Status: ' + a.status].filter(Boolean).join(' · ')),
     mode === 'points' && isBeta() ? h('p', { class: 'small' }, h('b', {}, 'Audit points: ' + BETA)) : null,

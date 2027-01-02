@@ -1067,7 +1067,9 @@ export function createApp(deps) {
     if (p === '/api/me') {
       return send(res, 200, { id: u.id, role: u.role, dept: '', email: u.login, login: u.login, name: u.name, company: u.company, pages: pagesOf(u),
         ask: aiOn('ask') && canUse(u, 'ask'), fix: aiOn('fix') && canUse(u, 'fix'), risk: aiOn('risk'), auto: AUTO.on(), sop: aiOn('sop'), data_version: DATA.version, mode: 'platform', permissions: u.permissions,
-        links: links ? links.status() : { identity: false, master_data: false }, sections: sectionRights(u) });
+        links: links ? links.status() : { identity: false, master_data: false }, sections: sectionRights(u),
+        // D64: the DataFlow diagram links each pull to its source page (the platform's product host; none when sold alone) and shows the TIDE link
+        products_host: PHOST, tide_linked: !!deps.tide?.linked });
     }
     if (p === '/api/password' && m === 'POST') throw new HttpErr(404, 'Passwords are managed in Medhanta.');
     // pickers (one-person audits of the HoD): read live through the views; "connection off" when cut

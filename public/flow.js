@@ -10,7 +10,7 @@ import { AREA_NAMES, GRADES, FLOW_ANSWERS, NOT_MET, PART, POS, NEG, STATES, ROLE
   stateOf, otherKey, modeOf, selectItems, selectPoints, selectOthers, MARKETS, trailDetail, trailMove, canAssign, canClose, rdText } from './select.js';
 import { h, add, call, fmtDate, serverNow, DATA, BYID, ME, qa, cardHead, paint, edLayer, edLegend, renderTables, alsoLine, pointBody, otherBody, otherSrc, askAbout,
   byArea, matches, pointMatches, otherHeader, isBeta, betaNote, resetLic, siteSelect, siteLine, FIELD } from './app.js';
-import { askConfirm, askText, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu, req } from './ui.js'; // UI revamp (owner 13 Dec 2026)
+import { askConfirm, askText, tell, pageHead, stepper, auditStep, backLink, pill, moreMenu, req, AI_CHECK } from './ui.js'; // UI revamp (owner 13 Dec 2026)
 import { qualNote } from './quals.js'; // auditor qualification warning in the team assignment (D60)
 
 const STATUS_CLS = (v) => (POS.has(v) ? 'Yes' : NEG.has(v) ? 'No' : PART.has(v) ? 'Part' : v === 'N/A' ? 'NA' : '');
@@ -28,7 +28,7 @@ const personOpts = (people, sel, none = '—') => [h('option', { value: '' }, no
 // The auditor types the rows, or presses "Suggest risks and fixes" (engine fixadvice/risk/live/api.py, web/risk-enabled): the
 // rows are prefilled as a SUGGESTION that the auditor confirms or edits; the server compares (cleanRisks, audit trail).
 export const AI_NOTE = 'These suggestions are generated with AI. Please validate them before use; use at your own discretion.';
-export const aiNote = () => h('div', { class: 'aidisc', role: 'note' }, h('b', {}, 'AI-generated content. '), AI_NOTE);
+export const aiNote = () => h('div', { class: 'aidisc', role: 'note' }, h('b', {}, AI_CHECK), ' ', AI_NOTE); // D64: the owner's words first (2 Jan 2027)
 const lineTitle = (l) => (l.kind === 'point' ? l.point.question : l.kind === 'company' ? (l.company.title ? l.company.title + ': ' : '') + l.text : l.kind === 'other' ? l.item.ref + ': ' + l.text : `${l.item.ref} (${l.n}): ${l.text}`);
 const critBadge = (lv) => h('span', { class: 'badge lv-' + lv }, lv);
 const RISK_HEAD = ['Potential risks', 'Potential criticality', 'Potential remediation'];
@@ -152,6 +152,7 @@ function autoNote(d, draft) {
     h('div', { class: 'muted' }, `Data views: ${(p.views || []).join(', ') || '—'} · test card v${p.card_version ?? '?'} · card set ${d.card_set} · ${d.rule_version} · period ${d.period}`));
   return h('div', { class: 'autonote' }, h('div', { class: 'small' }, h('span', { class: 'badge auto' }, 'Audit Assistant ' + (draft ? 'draft' : 'check')), ' ',
     h('b', {}, AUTO_KIND[d.kind] || d.kind), d.why ? h('span', { class: 'muted' }, ' – ' + d.why) : null,
+    draft ? h('div', { class: 'aicheck' }, AI_CHECK) : null, // D64: the owner's AI notice on every Audit Assistant draft
     draft ? h('div', { class: 'muted' }, d.a ? 'Prefilled below from the plant data. Check it, change what is wrong, then submit the answer.' : 'Not answered by the Audit Assistant: check it yourself.') : null), det);
 }
 function autoPanel(id, onDone, mine = false) { // mine (owner 14 Dec): an auditor's run on his own points only

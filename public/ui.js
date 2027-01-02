@@ -4,6 +4,7 @@
 // answered → Verifier points verified → Re-verifier verified → Audit closed), task cards and status
 // badges. Front end only: nothing here calls the server. All text goes in via textContent (h()).
 import { h, add } from './app.js';
+import { playOnView } from './kit.js'; // Black & Gold (D64): the steps fill in once, in order
 
 // ---------- dialogs ----------
 // dialog({ title, text, input, ok, cancel, danger }) -> Promise: true / false (confirm), the typed text / null (prompt).
@@ -51,15 +52,42 @@ export const tell = (text, o = {}) => dialog({ text, ok: 'OK', cancel: null, ...
 export const askText = (text, value = '', o = {}) => dialog({ text, input: { value, ...(o.input || {}) }, ...o });
 
 // ---------- page head: title, a short line, the actions (the primary one first) ----------
+// D64 (owner's UI rules: "clean headings", "plain 'use it when' lines"): every page has the same anatomy: a small section
+// label, the title, its one-line purpose, a "Use it when" line, then the step bar and the content. The label and the
+// "Use it when" line come from PAGE_HELP by the page's title, so the pages keep calling pageHead(title, sub, ...actions).
+export const PAGE_HELP = {
+  'Templates & audits': ['Internal audit', 'you plan the year\u2019s self-inspections: make a template shell, pick its lead auditor, follow the audits to closing.'],
+  'My audits (lead auditor)': ['Internal audit', 'a template was handed to you, or an audit you lead must be assigned and started.'],
+  'Audits to close': ['Internal audit', 'every point of an audit is re-verified and the closing summary waits for your decision.'],
+  'Closed audits': ['Internal audit', 'you need the report, the closing summary or the exports of a finished audit.'],
+  'My work': ['Internal audit', 'points are waiting for you to answer, verify or re-verify.'],
+  'Audit schedule': ['Internal audit', 'you plan which department is audited when, move a date, or check that every department is covered this year.'],
+  'Auditor qualification': ['Internal audit', 'you choose a lead auditor or team, or record a test, certificate or earlier audits.'],
+  'External audits': ['External audit', 'a regulator, customer or certification body has inspected the plant and their observations must be answered.'],
+  'Vendor audits': ['Vendor audit', 'a supplier must be risk-classed, audited, or its response to our observations reviewed.'],
+  'Gap assessment': ['Gap assessment', 'you need one picture of every open gap, its CAPA, owner and target date (before an inspection, for the management review).'],
+  'Glossary': ['Help', 'a word on a screen is not clear.'],
+  'Team': ['Set-up', 'you add the plant\u2019s departments or check who has which role.'],
+  'Definitions': ['Library', 'you need the exact meaning of a regulation term.'],
+};
 export function pageHead(title, sub, ...actions) {
-  const acts = actions.flat(9).filter(Boolean);
-  return h('div', { class: 'phead' }, h('div', { class: 'phead-t' }, h('h1', {}, title), sub ? h('p', { class: 'phead-s' }, sub) : null),
-    acts.length ? h('div', { class: 'phead-a' }, acts) : null);
+  const acts = actions.flat(9).filter(Boolean); const [kicker, use] = PAGE_HELP[title] || [];
+  return h('div', { class: 'phead' }, h('div', { class: 'phead-t' }, kicker ? h('p', { class: 'phead-k' }, kicker) : null, h('h1', {}, title), sub ? h('p', { class: 'phead-s' }, sub) : null,
+    use ? h('p', { class: 'phead-u' }, h('b', {}, 'Use it when '), use) : null),
+  acts.length ? h('div', { class: 'phead-a' }, acts) : null);
 }
+// The AI notice (owner, 2 Jan 2027): on every AI suggestion or draft, the same words.
+export const AI_CHECK = 'Content has used AI, please check before finalising.';
+export const aiNotice = (more = '') => h('div', { class: 'aidisc', role: 'note' }, h('b', {}, AI_CHECK), more ? [' ', more] : null);
 
 // ---------- steps bar ----------
 // owner 14 Dec 2026: the 8 labels, each a milestone; the current step is the one being worked towards
 export const STEPS = ['Template finalised', 'Audit points finalised', 'Team finalised', 'Audit started', 'Auditor points answered', 'Verifier points verified', 'Re-verifier verified', 'Audit closed'];
+// D64: hovering or focusing a step says what happens there (owner: "hovering a future step previews what happens there")
+export const STEP_TIPS = ['The HoD made the template shell and picked its lead auditor.', 'The lead auditor removed what does not apply and finalised the points: that creates the audit.',
+  'The lead auditor assigned the auditor, verifier and re-verifier of each area (and the auditee departments).', 'The lead auditor pressed Start: the team can answer.',
+  'Every point answered by its auditor, with the evidence seen.', 'Every answer checked by its verifier: accepted or sent back with a reason.', 'The last check of every point before closing.',
+  'The final approver reviewed the closing summary and closed the audit; CAPAs go to ASSURE.'];
 // at = index of the current step (0-7) = the next milestone, not reached yet; every step before it is done. done = true marks step "at" done too.
 export function stepper(at, done = false) {
   const ol = stepList(at, done);
@@ -68,13 +96,13 @@ export function stepper(at, done = false) {
   return ol;
 }
 function stepList(at, done) {
-  return h('ol', { class: 'steps', 'aria-label': 'Where this audit is' }, STEPS.map((s, i) => {
+  return playOnView(h('ol', { class: 'steps', 'aria-label': 'Where this audit is' }, STEPS.map((s, i) => {
     const st = i < at || (done && i === at) ? 'done' : i === at ? 'now' : 'todo';
     // 1.28.61 (tester 14 Dec): the current step is the NEXT one, not reached yet: a hollow circle and a "Next" caption
     // (a filled one read as done, e.g. "Audit closed" while the audit is still open)
-    return h('li', { class: 'step-' + st, ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s),
+    return h('li', { class: 'step-' + st, tabindex: '0', 'data-tip': STEP_TIPS[i], ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s),
       st === 'now' ? h('span', { class: 'step-next' }, 'Next') : null);
-  }));
+  })), 'li');
 }
 // where an audit is, from what the page knows: planned (not started: the team is being set), lines answered / verified
 // (verified or re-verified) / re-verified of the total, status. Closed audits: stepper(7, true).

@@ -6,7 +6,8 @@
 import { h, call, ME } from './app.js';
 import { fmtDay, fmtWhen, fmtAny } from './clock.js';
 import { AREA_NAMES as AREA_NAMES_B } from './select.js';
-import { pageHead, taskCards, section, listRow, pill, backLink, askConfirm, tell, askText, dialog, req } from './ui.js';
+import { pageHead, taskCards, section, listRow, pill, backLink, askConfirm, tell, askText, dialog, req, aiNotice } from './ui.js';
+import { playOnView, flowSteps } from './kit.js'; // Black & Gold (D64)
 
 // the page: nulls and lists are flattened by h() (replaceChildren would print them as text)
 const $app = () => ({ replaceChildren: (...k) => document.getElementById('app').replaceChildren(h('div', { class: 'modb' }, ...k)) });
@@ -27,11 +28,12 @@ export const msgLine = () => h('span', { class: 'small', role: 'status', 'aria-l
 export const err = (box, e) => { box.className = 'err small'; box.textContent = e.message || String(e); };
 export const ok = (box, t = 'Saved ✓') => { box.className = 'saved small'; box.textContent = t; };
 // a row of steps (same look as the audit steps bar): labels, index of the current one, all done?
-export function miniSteps(labels, at, done = false) {
-  return h('ol', { class: 'steps modb-steps', 'aria-label': 'Where this is' }, labels.map((s, i) => {
+export function miniSteps(labels, at, done = false, tips = []) {
+  return playOnView(h('ol', { class: 'steps modb-steps', 'aria-label': 'Where this is' }, labels.map((s, i) => {
     const st = i < at || (done && i === at) ? 'done' : i === at ? 'now' : 'todo';
-    return h('li', { class: 'step-' + st, ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s));
-  }));
+    return h('li', { class: 'step-' + st, ...(tips[i] ? { tabindex: '0', 'data-tip': tips[i] } : {}), ...(st === 'now' ? { 'aria-current': 'step' } : {}) }, h('span', { class: 'step-n', 'aria-hidden': 'true' }, st === 'done' ? '✓' : String(i + 1)), h('span', { class: 'step-l' }, s),
+      st === 'now' ? h('span', { class: 'step-next' }, 'Next') : null);
+  })), 'li');
 }
 // the trail of one record, newest last, folded
 export function trailBox(list) {
@@ -95,6 +97,14 @@ export async function viewExternal(id) {
       R.external_manage ? h('button', { class: 'btn pri', type: 'button', onclick: () => { formBox.replaceChildren(auditForm(o, null, async (b) => { const r = await call('POST', '/api/external', b); location.hash = '#/external/' + r.id; }, () => formBox.replaceChildren())); formBox.scrollIntoView({ behavior: 'smooth' }); } }, '+ Record external audit') : null),
     taskCards([{ n: s.open, label: 'Open observations', tone: 'todo' }, { n: s.overdue, label: 'Overdue', hint: 'response or CAPA date passed', tone: 'todo' },
       { n: s.repeat, label: 'Repeat observations', hint: 'seen in an earlier audit', tone: 'info' }, { n: s.sent, label: 'CAPAs sent to QMS', tone: 'ok' }]),
+    flowSteps('How an external audit runs', [
+      { label: 'Recorded', n: d.audits.filter((a) => !a.summary.total && a.status === 'open').length, tip: 'The inspection is recorded: who audited, when, which departments, the outcome (e.g. Form 483).' },
+      { label: 'Observations answered', n: d.audits.filter((a) => a.summary.total && a.report.status === 'draft' && a.status === 'open').length, tip: STEP_TIPS[0] },
+      { label: 'Reviewed', n: d.audits.filter((a) => a.report.status === 'reviewed' && a.status === 'open').length, tip: STEP_TIPS[1] },
+      { label: 'Approved (signed)', n: d.audits.filter((a) => a.report.status === 'approved' && a.status === 'open').length, tip: STEP_TIPS[2] },
+      { label: 'Submitted · CAPAs', n: d.audits.filter((a) => a.report.status === 'submitted' && a.status === 'open').length, tip: STEP_TIPS[3] },
+      { label: 'Closed', n: d.audits.filter((a) => a.status === 'closed').length, tip: 'Every observation is closed with its evidence (and its CAPA closed in ASSURE).' }],
+    { note: 'audits at each step now' }),
     d.qms.off ? h('p', { class: 'notice' }, d.qms.off) : null,
     formBox,
     h('div', { class: 'ext-list' }, section('Audits', d.audits.length, rows, R.external_manage ? 'No external audits yet. Press "+ Record external audit" after an inspection.' : 'No external audits yet.')));
@@ -140,6 +150,8 @@ function auditForm(o, a, save, cancel) {
 // ---------- one audit ----------
 const STEP_L = ['Draft', 'Reviewed', 'Approved (signed)', 'Submitted'];
 const STEP_K = ['draft', 'reviewed', 'approved', 'submitted'];
+const STEP_TIPS = ['Each observation is answered: root cause, correction, corrective and preventive action, TCD and owner.', 'A person checked that every answer is complete; the answers lock.',
+  'Another person (an approver) signed it: correct and complete.', 'Sent to the agency or customer; the CAPAs go to ASSURE and their owner and TCD show here.'];
 async function viewExternalAudit(id) {
   const [a, o] = await Promise.all([call('GET', '/api/external/' + id), call('GET', '/api/external/options')]);
   const R = a.rights; const st = a.report.status; const edit = R.external_manage && st === 'draft' && a.status === 'open';
@@ -176,7 +188,7 @@ async function viewExternalAudit(id) {
     pageHead(a.title, [a.type_label, a.agency, a.body_name, `${fmtDay(a.date_from)}${a.date_to && a.date_to !== a.date_from ? ' – ' + fmtDay(a.date_to) : ''}`].filter(Boolean).join(' · '),
       h('a', { class: 'btn', href: '#/extreport/' + id }, 'Print report'),
       R.external_manage && a.status === 'open' ? h('button', { class: 'btn', type: 'button', onclick: () => editBox.replaceChildren(auditForm(o, a, async (b) => { await call('PUT', '/api/external/' + id, b); reload(); }, () => editBox.replaceChildren())) }, 'Edit details') : null),
-    miniSteps(STEP_L, a.status === 'closed' ? 3 : STEP_K.indexOf(st) + (st === 'submitted' ? 0 : 1), st === 'submitted'),
+    miniSteps(STEP_L, a.status === 'closed' ? 3 : STEP_K.indexOf(st) + (st === 'submitted' ? 0 : 1), st === 'submitted', STEP_TIPS),
     h('div', { class: 'panel' }, h('div', { class: 'row modb-head' }, h('h2', {}, 'Compliance report'), reportPill(a), a.status === 'closed' ? pill('Audit closed', 'ok') : null,
       s.overdue ? pill(`${s.overdue} overdue`, 'bad') : null, s.repeat ? pill(`${s.repeat} repeat`, 'warn') : null),
       signs.length ? h('ul', { class: 'small modb-signs' }, signs.map((x) => h('li', {}, x))) : h('p', { class: 'small muted' }, 'Answer each observation below (root cause, actions, TCD, owner), then mark the report reviewed. Another person approves and signs it.'),
@@ -201,10 +213,10 @@ function obsCard(a, x, o, edit, reload) {
   const tcd = h('input', { type: 'date', name: 'tcd', value: x.tcd || '', disabled: !edit });
   const owner = x.owner_name ? [{ id: x.owner_id, name: x.owner_name }] : [];
   let aiFilled = x.ai_draft;
-  const m = msgLine(); const aiTag = h('span');
+  const m = msgLine(); const aiTag = h('span', { class: 'aitag' });
   const rcHint = h('span', { class: 'small aihint', role: 'note', hidden: true }); boxes.root_cause.append(rcHint); // D62: the AI gives no root cause
   if (edit && x.ai_draft && !x.root_cause) { rcHint.hidden = false; rcHint.textContent = 'AI gave no root cause — fill it in.'; }
-  const showAi = () => aiTag.replaceChildren(aiFilled ? pill('AI draft – check it', 'warn') : '');
+  const showAi = () => aiTag.replaceChildren(...(aiFilled ? [pill('AI draft – check it', 'warn'), aiNotice()] : [])); // D64: the owner's AI notice on every AI draft
   showAi();
   const save = h('button', { class: 'btn pri sm', type: 'button' }, 'Save answer');
   save.onclick = async () => {
@@ -287,7 +299,7 @@ export async function viewExtReport(id) {
   $app().replaceChildren(
     h('div', { class: 'row noprint' }, backLink('#/external/' + id, 'Back to the audit'), h('span', { class: 'grow1' }), h('button', { class: 'btn pri', type: 'button', onclick: () => window.print() }, 'Print / save as PDF')),
     h('div', { class: 'extrep rep' },
-      h('div', { class: 'row extrep-h' }, h('img', { src: '/brand/clear-logo.svg', alt: 'Medhanta CLEAR', class: 'extrep-logo' }), h('div', {}, h('h1', {}, 'Compliance report'), h('div', { class: 'small' }, a.title))),
+      h('div', { class: 'row extrep-h' }, h('img', { src: '/brand/clear-logo-gold-light.svg', alt: 'Medhanta CLEAR', class: 'extrep-logo' }), h('div', {}, h('h1', {}, 'Compliance report'), h('div', { class: 'small' }, a.title))),
       rep.status === 'draft' ? h('p', { class: 'notice' }, 'DRAFT – not reviewed or approved yet.') : null,
       h('table', {}, h('tbody', {}, [['Audited by', a.agency + (a.body_name ? ' – ' + a.body_name : '')], ['Type', a.type_label], ['Dates', `${fmtDay(a.date_from)} – ${fmtDay(a.date_to)}`], ['Site', ME?.company || ''],
         ['Departments', a.departments.join(', ')], ['Inspectors', a.auditors], ['Outcome', a.outcome], ['Response due', fmtDay(a.response_due)], ['Observations', String(a.observations.length)]]
