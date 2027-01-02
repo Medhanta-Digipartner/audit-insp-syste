@@ -101,7 +101,7 @@ function showTip(el) {
   const text = el.getAttribute('data-tip'); if (!text) return;
   const b = ensure(); cur = el; b.textContent = '';
   const [main, use] = text.split(' Use it when: ');
-  b.append(h('span', { class: 'tipbox-t' }, main), use ? h('span', { class: 'tipbox-u' }, h('b', {}, 'Use it when: '), use) : null);
+  b.append(...[h('span', { class: 'tipbox-t' }, main), use ? h('span', { class: 'tipbox-u' }, h('b', {}, 'Use it when: '), use) : null].filter(Boolean)); // append(null) would print "null"
   b.hidden = false; el.setAttribute('aria-describedby', 'tipbox');
   const r = el.getBoundingClientRect(); const bw = Math.min(320, window.innerWidth - 16); b.style.maxWidth = bw + 'px';
   const bh = b.offsetHeight; const above = r.top > bh + 14;
