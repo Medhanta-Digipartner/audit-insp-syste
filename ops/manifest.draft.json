@@ -30,7 +30,7 @@
   "signon": {
     "backchannel_logout": "/backchannel-logout"
   },
-  "publishes": ["capa_request_v1"],
+  "publishes": ["capa_request_v1", "audit_v1", "audit_finding_v1", "audit_plan_v1"],
   "reads": {
     "identity": [
       "employee_v1",
