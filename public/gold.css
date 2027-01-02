@@ -439,3 +439,10 @@ a[data-peek], a[href^="#/audit/"], a[href^="#/external/"], a[href^="#/vaudit/"],
   .top, .sim-banner, nav.subnav { display: none !important; }
   body { background: #fff none !important; }
 }
+/* task cards: five fit in one row at tablet width */
+.tasks { grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); }
+/* DataFlow column labels (the figure's aria-label says the same in words) */
+.df-pulls::before, .df-pushes::before { font-size: 11px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; color: var(--gold); }
+.df-pulls::before { content: 'CLEAR reads · pull'; }
+.df-pushes::before { content: 'CLEAR sends · push'; text-align: right; }
+@media (max-width: 1100px) { .df-pushes::before { text-align: left; } }
