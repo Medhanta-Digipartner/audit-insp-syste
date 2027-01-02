@@ -2,7 +2,8 @@
 // and its last frame is exactly the static chart (every record shown). public/timeline.js has no DOM, so it is tested here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const { timeline, upTo, byMonth, visibleAt } = await import('../public/timeline.js');
+import fs from 'node:fs';
+const { timeline, upTo, byMonth, visibleAt, playState } = await import('../public/timeline.js');
 
 const gaps = [
   { id: 'a', date: '2026-11-04' }, { id: 'b', date: '2026-03-12' }, { id: 'c', date: '' }, { id: 'd', date: '2026-03-12' },
@@ -40,4 +41,13 @@ test('at the last step every column is visible (the replay rests on the static c
     for (let i = 0; i < N; i++) { assert.equal(visibleAt(i, N), true); assert.equal(visibleAt(i, 0), false); }
     for (let k = 0; k <= N; k++) assert.equal([...Array(N).keys()].filter((i) => visibleAt(i, k)).length, k);
   }
+});
+
+test('the play button says what it will do, and its aria-label is the same word: Pause while playing, Replay at the end, Play part-way', () => {
+  assert.equal(playState(true, 3, 12), 'Pause');
+  assert.equal(playState(false, 12, 12), 'Replay');
+  assert.equal(playState(false, 0, 12), 'Play');
+  assert.equal(playState(false, 5, 12), 'Play');
+  const kit = fs.readFileSync(new URL('../public/kit.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(kit, /'aria-label': 'Play'/, 'no fixed aria-label on the play button');
 });

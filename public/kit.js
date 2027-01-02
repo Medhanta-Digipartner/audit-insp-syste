@@ -5,6 +5,7 @@
 // Motion rules (owner's chart-replay spec): real data only, the same data gives the same animation, once per view,
 // `prefers-reduced-motion` = no motion (the final state at once), ease-out entries, 30-60 ms stagger, print = static.
 import { h } from './app.js';
+import { playState } from './timeline.js';
 
 export const reduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const IO = typeof IntersectionObserver === 'function';
@@ -159,13 +160,15 @@ export function replay({ frames, draw, caption, label = 'Replay', autoplay = tru
   const N = frames.length; let k = N, timer = null, speed = 1;
   const cap = h('span', { class: 'rp-cap', role: 'status', 'aria-live': 'polite' });
   const range = h('input', { type: 'range', min: 0, max: N, step: 1, value: N, class: 'rp-range', 'aria-label': label + ': time' });
-  const playB = h('button', { type: 'button', class: 'btn sm rp-play', 'aria-label': 'Play' }, icon('play'), h('span', {}, 'Replay'));
+  const playB = h('button', { type: 'button', class: 'btn sm rp-play' });
+  // The visible word and the aria-label come from the same state, so a screen reader hears what the button shows.
+  const setPlay = (playing) => { const s = playState(playing, k, N); playB.replaceChildren(icon(playing ? 'pause' : 'play'), h('span', {}, s)); playB.setAttribute('aria-label', s); };
   const spdB = h('button', { type: 'button', class: 'btn sm ghost rp-spd', 'aria-label': 'Speed' }, '1×');
   const endB = h('button', { type: 'button', class: 'btn sm ghost rp-end', 'aria-label': 'Skip to end' }, icon('skip'));
-  const show = (x) => { k = Math.max(0, Math.min(N, x)); range.value = String(k); draw(k); cap.textContent = caption(k); };
-  const stop = () => { clearTimeout(timer); timer = null; playB.replaceChildren(icon('play'), h('span', {}, 'Replay')); playB.setAttribute('aria-label', 'Play'); el.classList.remove('playing'); };
+  const show = (x) => { k = Math.max(0, Math.min(N, x)); range.value = String(k); draw(k); cap.textContent = caption(k); if (!timer) setPlay(false); };
+  const stop = () => { clearTimeout(timer); timer = null; setPlay(false); el.classList.remove('playing'); };
   const tick = () => { if (k >= N) { stop(); return; } show(k + 1); if (k >= N) { stop(); return; } timer = setTimeout(tick, 700 / speed); };
-  const play = () => { if (timer) { stop(); return; } if (k >= N) show(0); el.classList.add('playing'); playB.replaceChildren(icon('pause'), h('span', {}, 'Pause')); playB.setAttribute('aria-label', 'Pause'); timer = setTimeout(tick, 350 / speed); };
+  const play = () => { if (timer) { stop(); return; } if (k >= N) show(0); el.classList.add('playing'); timer = setTimeout(tick, 350 / speed); setPlay(true); };
   playB.onclick = play; endB.onclick = () => { stop(); show(N); };
   spdB.onclick = () => { speed = speed === 1 ? 2 : speed === 2 ? 4 : 1; spdB.textContent = speed + '×'; };
   range.addEventListener('input', () => { stop(); show(Number(range.value)); });

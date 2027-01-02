@@ -16,3 +16,6 @@ export function byMonth(items, dateOf) {
 }
 /** is the frame at index i shown at step k? (k = frames.length shows every frame: the static chart) */
 export const visibleAt = (i, k) => i < k;
+/** the play button's state (one word, used for both the visible label and the aria-label, so they always match):
+ *  playing -> Pause; stopped at the end (the static chart) -> Replay; stopped part-way -> Play. */
+export const playState = (playing, k, n) => (playing ? 'Pause' : k >= n ? 'Replay' : 'Play');
