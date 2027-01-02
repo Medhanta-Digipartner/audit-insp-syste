@@ -164,7 +164,7 @@ export function replay({ frames, draw, caption, label = 'Replay', autoplay = tru
   const endB = h('button', { type: 'button', class: 'btn sm ghost rp-end', 'aria-label': 'Skip to end' }, icon('skip'));
   const show = (x) => { k = Math.max(0, Math.min(N, x)); range.value = String(k); draw(k); cap.textContent = caption(k); };
   const stop = () => { clearTimeout(timer); timer = null; playB.replaceChildren(icon('play'), h('span', {}, 'Replay')); playB.setAttribute('aria-label', 'Play'); el.classList.remove('playing'); };
-  const tick = () => { if (k >= N) { stop(); return; } show(k + 1); timer = setTimeout(tick, 700 / speed); };
+  const tick = () => { if (k >= N) { stop(); return; } show(k + 1); if (k >= N) { stop(); return; } timer = setTimeout(tick, 700 / speed); };
   const play = () => { if (timer) { stop(); return; } if (k >= N) show(0); el.classList.add('playing'); playB.replaceChildren(icon('pause'), h('span', {}, 'Pause')); playB.setAttribute('aria-label', 'Pause'); timer = setTimeout(tick, 350 / speed); };
   playB.onclick = play; endB.onclick = () => { stop(); show(N); };
   spdB.onclick = () => { speed = speed === 1 ? 2 : speed === 2 ? 4 : 1; spdB.textContent = speed + '×'; };

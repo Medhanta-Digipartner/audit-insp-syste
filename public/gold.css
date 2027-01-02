@@ -2,7 +2,7 @@
    Loaded after app.css and modb.css; changes the look only. Palette and contrast: docs/design-gold.md, checked by
    test/palette.test.js. Gold never carries small text on white: on paper the gold text is dark bronze (#7a5a12, 5.95:1);
    rich gold (#c9a227) and bright gold (#ffcf5a) are used on the espresso bands, as fills, and for the primary button
-   (espresso text on gold, 7.15:1). The complementary accent is deep teal (#0d5c63) for links and information.
+   (espresso text on gold, 7.82:1). The complementary accent is deep teal (#0d5c63) for links and information.
    60-30-10: ivory/cream paper 60, espresso bands and ink 30, gold accents 10.
    Motion: ease-out entries, 30-60 ms stagger, once per view; none with prefers-reduced-motion; none in print. */
 
@@ -292,7 +292,7 @@ a.kpi:hover, button.kpi:hover { transform: translateY(-3px); border-color: #e3d3
 .ygrid .ydep [data-peek] { cursor: default; border-bottom: 1px dotted var(--brand); }
 
 /* gap assessment: grades + the month-by-month chart */
-.gap-over { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(0, 2fr); gap: 14px; margin-bottom: 14px; }
+.gap-over { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(0, 2fr); gap: 14px; margin-bottom: 14px; align-items: start; }
 .gap-over .panel { margin: 0; }
 .gap-tiles .tile.t-all { background: #15100a; color: var(--gold-bright); border-color: #15100a; }
 .mr-svg { display: block; width: 100%; height: auto; max-height: 240px; overflow: visible; }
@@ -402,8 +402,6 @@ a[data-peek], a[href^="#/audit/"], a[href^="#/external/"], a[href^="#/vaudit/"],
   .hero-seal { width: 240px; height: 240px; margin-top: -120px; }
   .hcard { width: min(270px, 92%); }
   .hc-1 { left: 10%; }
-  .fs-list { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-  .fs-st, .fs-st:first-child, .fs-st:last-child { clip-path: none; border-radius: 12px; margin: 0; }
   .df-grid { grid-template-columns: 1fr; gap: 12px; }
   .df-hub { justify-self: center; }
   .df-pulls li, .df-pushes li { grid-template-columns: minmax(160px, auto) minmax(0, 1fr); }
@@ -413,6 +411,11 @@ a[data-peek], a[href^="#/audit/"], a[href^="#/external/"], a[href^="#/vaudit/"],
   .kpi-wide { grid-column: 1 / -1; order: -1; }
   .kpi-wide .gbars { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
 }
+@media (max-width: 900px) {
+  .fs-list { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .fs-st, .fs-st:first-child, .fs-st:last-child { clip-path: none; border-radius: 12px; margin: 0; }
+}
+@media (max-width: 1100px) { .fs-st { padding: 9px 14px 9px 12px; } .fs-l { font-size: 12px; } .fs-dot { width: 22px; height: 22px; } }
 /* ---------- phone ---------- */
 @media (max-width: 700px) {
   .top { padding: 8px 12px; }
@@ -430,4 +433,9 @@ a[data-peek], a[href^="#/audit/"], a[href^="#/external/"], a[href^="#/vaudit/"],
   .phead h1 { font-size: 22px; }
   .gl-groups { columns: 1; }
   .peek { width: calc(100vw - 16px); }
+}
+/* print: the paper carries its own logo (light version); no dark header band, no page background */
+@media print {
+  .top, .sim-banner, nav.subnav { display: none !important; }
+  body { background: #fff none !important; }
 }

@@ -70,7 +70,7 @@ export function tip(word, term = word) {
 }
 
 // where terms are marked (headings, labels, table heads, tiles); never in controls, links, dialogs or the hero
-const WHERE = '.phead-s, .task-l, .task-h, .kpi-l, .tl, .fs-l, .step-l, .sec-h h2, .modb-h2, .modb-head h2, .gap-chart h3, table thead th, .kv dt, label.f > span:first-child, .qlegend, .slegend';
+const WHERE = '.phead-s, .task-l, .task-h, .kpi-l, .tl, .sec-h h2, .modb-h2, .modb-head h2, .gap-chart h3, table thead th, .kv dt, label.f > span:first-child, .qlegend, .slegend';
 const SKIP = 'a, button, select, option, input, textarea, .tip, [data-peek], .dlg, .hero, .noprint.replay, summary';
 let used = new Set();
 export function resetTips() { used = new Set(); }
